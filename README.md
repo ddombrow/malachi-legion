@@ -1,0 +1,57 @@
+# legion
+
+A software factory on [malachi](../malachi): agents with fixed roles take a
+request through a spec, a build and a verification, stopping for a human at
+two checkpoints. Proof of concept, built to be used on real repositories
+(first: gusto).
+
+```text
+request ─► spec agent ─► ⏸ you: approve spec ─► builder ⇄ checks + verifier ─► ⏸ you: accept ─► commit on legion/<id>
+```
+
+## Use
+
+```sh
+go build -o bin/legion ./cmd/legion
+bin/legion serve -repo ~/code/gusto        # UI on http://127.0.0.1:7070
+bin/legion new -repo ~/code/gusto "…"      # or from the terminal, to the first checkpoint
+bin/legion approve|revise|reject ID [why]  # decide, then continue
+bin/legion ls | show ID | agents
+```
+
+Accepting commits to the item's branch `legion/<id>` in the target
+repository; merging it is up to you.
+
+## How it works
+
+- **Registry** (`internal/registry`): spec, builder, verifier. Each names a
+  model *tier*, a thinking level and the malachi tools it gets; role prompts
+  are in `roles/`. Each runs as an embedded `coding.Session`.
+- **Tiers** (`~/.legion/config.json`): `strong` (scarce; the spec agent),
+  `work` (builder, verifier), `cheap`, `decision` and `embedding` (for the
+  stretch goals). Defaults are in `internal/config`; agents can be
+  overridden too: `{"agents": {"verifier": {"tier": "strong"}}}`.
+- **Checks are the metric.** The spec agent writes `check.sh` and test files.
+  legion runs them itself, in malachi's sandbox with no network, after
+  restoring the original test files, and records any the builder changed.
+  The builder runs them as its checkpoint but cannot make them pass by
+  editing them.
+- **Isolation.** Each item gets a git worktree under `~/.legion/items/<id>/wt`
+  (gitignored files such as `.env` are not there). The sandbox lets agents
+  write only their working directory; the spec is read-only to the builder,
+  and the verifier never sees the builder's transcript.
+- **Records.** `~/.legion/items/<id>/` keeps the request, spec, checks, every
+  run's transcript and token use, each round's diff, check output and
+  verdict, and every human decision with its reason: the labelled data for
+  the classifier and memory work to come.
+- **UI** (`internal/web`): server-rendered HTML kept live by
+  [Datastar](https://data-star.dev) over SSE; the client is vendored in
+  `static/`. `serve` resumes items that were mid-flight and runs at most
+  `-parallel` at once.
+
+## Limits, for now
+
+- No network for agents or checks: frontend work that needs `npm install`
+  in the worktree will not build.
+- Builder/verifier loops repeat up to `maxBuildRounds` (3) before asking you.
+- An interrupted agent run restarts its step from scratch.

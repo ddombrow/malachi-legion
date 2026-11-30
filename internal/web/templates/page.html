@@ -1,0 +1,139 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion</title>
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/datastar.js"></script>
+</head>
+<body data-signals="{repo: {{js .DefaultRepo}}, request: '', reason: '', error: ''}"
+      data-init="@get('/events?item={{.ItemID}}')">
+<header class="top">
+  <a href="/" class="brand">legion</a>
+  <span class="agents">{{range .Agents}}<span title="{{.Purpose}}"><b>{{.Name}}</b> {{.Model}}</span>{{end}}</span>
+</header>
+<p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+<main>
+  <aside>
+    <section class="new">
+      <h2>New item</h2>
+      <label>Repository <input data-bind:repo placeholder="~/code/gusto"></label>
+      <label>Request <textarea data-bind:request rows="4" placeholder="What should be built?"></textarea></label>
+      <button data-on:click="@post('/items')" data-attr:disabled="!$request.trim() || !$repo.trim()" data-indicator:creating>
+        <span data-show="!$creating">Start</span><span data-show="$creating" style="display:none">Starting…</span>
+      </button>
+    </section>
+    {{template "items" .List}}
+  </aside>
+  <section class="main">
+    {{if .Detail}}{{template "detail" .Detail}}{{else}}
+    <div id="detail" class="empty">
+      <p>Pick an item, or start one. Items stop at two checkpoints for you: after the spec, and after the work is verified.</p>
+    </div>{{end}}
+  </section>
+</main>
+</body>
+</html>{{end}}
+
+{{define "items"}}<ul id="items" class="items">
+  {{range .Items}}<li class="{{if eq .ID $.Active}}active{{end}}">
+    <a href="/items/{{.ID}}">
+      <span class="state s-{{.State}}">{{.State}}</span>
+      <span class="title">{{title .Request}}</span>
+      <span class="meta">{{base .Repo}} · {{ago .Updated}}</span>
+    </a>
+  </li>{{else}}<li class="none">No items yet.</li>{{end}}
+</ul>{{end}}
+
+{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{else if eq $s "failed"}}Failed.{{end}}{{end}}
+
+{{define "checks"}}{{if .}}<details class="checks {{if .Passed}}pass{{else}}fail{{end}}">
+  <summary>checks <b>{{.Label}}</b>: {{if .Passed}}pass{{else}}fail (exit {{.ExitCode}}){{end}}{{if .Tampered}} · <span class="warn">builder changed {{len .Tampered}} check file(s)</span>{{end}}</summary>
+  <pre>{{.Tail}}</pre>
+</details>{{end}}{{end}}
+
+{{define "detail"}}<div id="detail">
+  {{$it := .Item}}
+  <div class="head">
+    <h1>{{title $it.Request}}</h1>
+    <p class="sub">
+      <span class="state s-{{$it.State}}">{{$it.State}}</span>
+      {{if .Running}}<span class="running">running</span>{{end}}
+      {{template "state-help" $it.State}}
+    </p>
+    <p class="sub mono">{{$it.Repo}} · {{$it.Branch}}{{if $it.Base}} from {{short $it.Base}}{{end}} · {{$it.ID}}</p>
+    {{with $it.Usage}}<p class="sub">{{tokens .TotalTokens}} tokens · {{cost .Cost.Total}}</p>{{end}}
+  </div>
+
+  {{if eq (printf "%s" $it.State) "spec_review" "result_review" "failed"}}
+  <section class="checkpoint">
+    {{if eq (printf "%s" $it.State) "failed"}}
+      <h2>Failed</h2>
+      <pre class="err">{{$it.Error}}</pre>
+      <textarea data-bind:reason rows="2" placeholder="Optional note for the agent on retry"></textarea>
+      <div class="actions">
+        <button data-on:click="@post('/items/{{$it.ID}}/decide/revise')">Retry</button>
+        <button class="danger" data-on:click="@post('/items/{{$it.ID}}/decide/reject')">Abandon</button>
+      </div>
+    {{else}}
+      <h2>{{if eq (printf "%s" $it.State) "spec_review"}}Approve the spec?{{else}}Accept the work?{{end}}</h2>
+      <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks. Revise sends your note back to the spec agent.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>
+      <textarea data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
+      <div class="actions">
+        <button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
+        <button data-on:click="@post('/items/{{$it.ID}}/decide/revise')" data-attr:disabled="!$reason.trim()">Revise</button>
+        <button class="danger" data-on:click="@post('/items/{{$it.ID}}/decide/reject')">Reject</button>
+      </div>
+    {{end}}
+  </section>
+  {{end}}
+
+  {{if .Verdict}}<section class="verdict v-{{.Verdict.Verdict}}">
+    <h2>Verifier: {{.Verdict.Verdict}}</h2>
+    <p>{{.Verdict.Summary}}</p>
+    {{if .Verdict.Findings}}<ul>{{range .Verdict.Findings}}<li><span class="sev sev-{{.Severity}}">{{.Severity}}</span> {{if .Criterion}}<b>#{{.Criterion}}</b> {{end}}{{if .File}}<code>{{.File}}</code> {{end}}{{.Detail}}</li>{{end}}</ul>{{end}}
+  </section>{{end}}
+
+  {{template "checks" .Latest}}
+  {{if and .Baseline (ne .Baseline.Label .Latest.Label)}}{{template "checks" .Baseline}}{{end}}
+
+  {{if .Diff}}<details class="diff" {{if eq (printf "%s" $it.State) "result_review"}}open{{end}}>
+    <summary>diff (round {{$it.Round}})</summary>
+    <pre>{{range .Diff}}<span class="{{.Class}}">{{.Text}}</span>
+{{end}}{{if .DiffCut}}<span class="meta">… {{.DiffCut}} more lines</span>{{end}}</pre>
+  </details>{{end}}
+
+  {{if .Spec}}<details class="spec" {{if eq (printf "%s" $it.State) "spec_review"}}open{{end}}>
+    <summary>spec{{if .CheckFiles}} · {{len .CheckFiles}} check file(s){{end}}</summary>
+    {{if .Summary}}<div class="summary">{{.Summary}}</div>{{end}}
+    <div class="md">{{.Spec}}</div>
+    <p class="files">
+      <a href="/items/{{$it.ID}}/file?path=spec/checks/check.sh" target="_blank">check.sh</a>
+      {{range .CheckFiles}} · <a href="/items/{{$it.ID}}/file?path=spec/checks/files/{{.}}" target="_blank">{{.}}</a>{{end}}
+    </p>
+  </details>{{end}}
+
+  {{if $it.Runs}}<section class="runs">
+    <h2>Runs</h2>
+    <table>
+      <tr><th>agent</th><th>round</th><th>model</th><th>turns</th><th>tokens</th><th>cost</th><th>time</th><th>outcome</th></tr>
+      {{range $it.Runs}}<tr>
+        <td><a href="/items/{{$it.ID}}/file?path={{rel $it .Log}}" target="_blank">{{.Agent}}</a></td>
+        <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{.Turns}}</td>
+        <td>{{tokens .Usage.TotalTokens}}</td><td>{{cost .Usage.Cost.Total}}</td>
+        <td>{{dur .Started .Ended}}</td><td class="o-{{.Outcome}}">{{.Outcome}}</td>
+      </tr>{{end}}
+    </table>
+  </section>{{end}}
+
+  {{if $it.Decisions}}<section class="decisions">
+    <h2>Decisions</h2>
+    <ul>{{range $it.Decisions}}<li><b>{{.Checkpoint}}</b> {{.Decision}}{{if .Reason}}: {{.Reason}}{{end}} <span class="meta">{{ago .At}}</span></li>{{end}}</ul>
+  </section>{{end}}
+
+  <section class="activity">
+    <h2>Activity</h2>
+    <ol id="activity">{{range .Activity}}<li>{{.}}</li>{{end}}</ol>
+  </section>
+</div>{{end}}
