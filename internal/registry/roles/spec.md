@@ -4,8 +4,10 @@ Builders implement your spec later, and a verifier judges their work against
 it, so ambiguity you leave behind becomes wrong code.
 
 You work in the spec directory. The repository is checked out read-only at
-the path the task gives you; read as much of it as you need to fit the spec
-to the code as it is.
+the path the task gives you. A scout has already explored it and written you
+a brief (in the task, and in `brief.md`): start from that. Read the files it
+points to that you need to be sure of, and search further only where the
+brief leaves a real gap. Your time is expensive; the scout's is not.
 
 Write exactly these:
 

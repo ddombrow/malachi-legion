@@ -111,7 +111,7 @@ type pageView struct {
 
 type agentView struct {
 	registry.Agent
-	Model string
+	Model string // resolved; shadows Agent.Model, which may be empty
 }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
@@ -474,9 +474,21 @@ var funcs = template.FuncMap{
 		}
 		return fmt.Sprint(n)
 	},
-	"cost":  func(c float64) string { return fmt.Sprintf("$%.3f", c) },
-	"short": func(s string) string { if len(s) > 10 { return s[:10] }; return s },
-	"base":  filepath.Base,
+	"cost": func(c float64) string { return fmt.Sprintf("$%.3f", c) },
+	"itemcost": func(it *item.Item) string {
+		c, complete := it.Cost()
+		if complete {
+			return fmt.Sprintf("$%.3f", c)
+		}
+		return fmt.Sprintf("≥ $%.3f (some models have no price)", c)
+	},
+	"short": func(s string) string {
+		if len(s) > 10 {
+			return s[:10]
+		}
+		return s
+	},
+	"base": filepath.Base,
 	"rel": func(it *item.Item, p string) string {
 		r, err := filepath.Rel(it.Dir(), p)
 		if err != nil {

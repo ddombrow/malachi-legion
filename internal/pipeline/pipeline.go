@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ddombrow/malachi/agent"
+
 	"github.com/ddombrow/malachi-legion/internal/agentrun"
 	"github.com/ddombrow/malachi-legion/internal/checks"
 	"github.com/ddombrow/malachi-legion/internal/config"
@@ -210,6 +212,10 @@ func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 	if err := r.ensureWorktree(it); err != nil {
 		return err
 	}
+	brief, err := r.scout(ctx, it)
+	if err != nil {
+		return err
+	}
 	a, model, err := r.agent("spec")
 	if err != nil {
 		return err
@@ -219,8 +225,12 @@ func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 %s
 
 The repository is checked out read-only at %s (it is a fresh checkout of %s at %s).
-Your working directory is the spec directory: write SPEC.md and checks/ here.`,
-		it.Request, it.Worktree(), it.Repo, short(it.Base))
+Your working directory is the spec directory: write SPEC.md and checks/ here.
+
+The scout's brief (also in brief.md):
+
+%s`,
+		it.Request, it.Worktree(), it.Repo, short(it.Base), brief)
 	if it.Feedback != "" {
 		prompt += "\n\nYou wrote a spec for this before; it is in your working directory. Revise it.\n\n" + it.Feedback
 	}
@@ -251,6 +261,34 @@ Your working directory is the spec directory: write SPEC.md and checks/ here.`,
 	return it.Save()
 }
 
+// scout briefs the spec agent, once per item: revisions reuse the brief.
+func (r *Runner) scout(ctx context.Context, it *item.Item) (string, error) {
+	path := filepath.Join(it.SpecDir(), "brief.md")
+	if b, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(b)) > 0 {
+		return string(b), nil
+	}
+	a, model, err := r.agent("scout")
+	if err != nil {
+		return "", err
+	}
+	r.log(it, "scout started ("+model+")")
+	res, err := r.runAgent(ctx, it, agentrun.Spec{
+		Agent: a, Model: model, Round: 1,
+		Cwd:      it.Worktree(),
+		Readable: []string{r.gitDir(it)},
+		Prompt:   "Brief the spec agent for this request:\n\n" + it.Request,
+		LogPath:  filepath.Join(it.LogDir(), "scout-1.md"),
+	})
+	if err != nil {
+		return "", err
+	}
+	brief := strings.TrimSpace(res.Text)
+	if brief == "" {
+		return "", errors.New("the scout finished without a brief")
+	}
+	return brief, os.WriteFile(path, []byte(brief+"\n"), 0o644)
+}
+
 func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	if err := r.ensureWorktree(it); err != nil {
 		return err
@@ -266,8 +304,9 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	prompt := fmt.Sprintf(`Implement the spec at %s.
 
 Acceptance checks: run `+"`bash %s`"+` from the repository root (your working directory).
-The checks' test files are already in place; do not change them.`,
-		filepath.Join(it.SpecDir(), "SPEC.md"), filepath.Join(it.ChecksDir(), "check.sh"))
+The checks' test files are already in place; do not change them.
+A scout's notes on the relevant code are in %s.`,
+		filepath.Join(it.SpecDir(), "SPEC.md"), filepath.Join(it.ChecksDir(), "check.sh"), filepath.Join(it.SpecDir(), "brief.md"))
 	if round > 1 {
 		prompt += "\n\nThis is round " + fmt.Sprint(round) + ". The worktree holds the previous round's work; continue from it."
 	}
@@ -402,8 +441,20 @@ func (r *Runner) agent(name string) (registry.Agent, string, error) {
 
 func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (agentrun.Result, error) {
 	s.Progress = lineWriter(func(line string) { r.log(it, line) })
+	s.Price = func(u agent.Usage) (float64, bool) {
+		if c, ok := r.Cfg.Cost(s.Model, u); ok {
+			return c, true
+		}
+		// No price configured: trust the provider's figure if it gave one.
+		return u.Cost.Total, u.Cost.Total > 0
+	}
 	res, err := agentrun.Run(ctx, s)
 	it.Runs = append(it.Runs, res.Run)
+	if res.Run.CostKnown {
+		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens, $%.3f", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, res.Run.Cost))
+	} else {
+		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens (no price for %s)", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, s.Model))
+	}
 	if serr := it.Save(); err == nil {
 		err = serr
 	}

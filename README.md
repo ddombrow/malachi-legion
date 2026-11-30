@@ -6,7 +6,7 @@ two checkpoints. Proof of concept, built to be used on real repositories
 (first: gusto).
 
 ```text
-request ─► spec agent ─► ⏸ you: approve spec ─► builder ⇄ checks + verifier ─► ⏸ you: accept ─► commit on legion/<id>
+request ─► scout ─► spec agent ─► ⏸ you: approve spec ─► builder ⇄ checks + verifier ─► ⏸ you: accept ─► commit on legion/<id>
 ```
 
 ## Use
@@ -24,13 +24,20 @@ repository; merging it is up to you.
 
 ## How it works
 
-- **Registry** (`internal/registry`): spec, builder, verifier. Each names a
+- **Registry** (`internal/registry`): scout, spec, builder, verifier. The
+  scout (cheap) explores the repository and briefs the spec agent, so the
+  strong model reads a few files instead of searching. Each names a
   model *tier*, a thinking level and the malachi tools it gets; role prompts
   are in `roles/`. Each runs as an embedded `coding.Session`.
 - **Tiers** (`~/.legion/config.json`): `strong` (scarce; the spec agent),
   `work` (builder, verifier), `cheap`, `decision` and `embedding` (for the
   stretch goals). Defaults are in `internal/config`; agents can be
   overridden too: `{"agents": {"verifier": {"tier": "strong"}}}`.
+- **Budgets.** `prices` in config.json (USD per million tokens, by model)
+  let legion price every run itself. Each agent has a per-run cap
+  (`maxCost`; scout $0.50, spec $1.50, builder $1.00, verifier $0.50); a run
+  that passes it is stopped before its next model call and the item fails
+  with Retry available. Models without a price are not capped.
 - **Checks are the metric.** The spec agent writes `check.sh` and test files.
   legion runs them itself, in malachi's sandbox with no network, after
   restoring the original test files, and records any the builder changed.

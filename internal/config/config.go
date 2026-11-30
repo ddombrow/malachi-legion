@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/ddombrow/malachi/agent"
 )
 
 // Tiers name what a model is for, so agents ask for a tier, never a model,
@@ -23,6 +25,9 @@ const (
 type Config struct {
 	// Models maps a tier to a malachi model reference ("provider/model").
 	Models map[string]string `json:"models"`
+	// Prices are USD per million tokens, by model reference. A model without
+	// one has no known cost, and no budget can be enforced on it.
+	Prices map[string]Price `json:"prices,omitempty"`
 	// Agents override the registry's built-in definitions by name.
 	Agents map[string]AgentOverride `json:"agents,omitempty"`
 	// MaxBuildRounds bounds build → verify loops before a human is asked.
@@ -38,6 +43,34 @@ type AgentOverride struct {
 	Model    string   `json:"model,omitempty"`
 	Thinking string   `json:"thinking,omitempty"`
 	Tools    []string `json:"tools,omitempty"`
+	// MaxCost aborts a run of this agent once it has cost this many USD.
+	MaxCost float64 `json:"maxCost,omitempty"`
+}
+
+// Price is USD per million tokens. Cache prices left at zero are charged at
+// the input price: an overestimate, never an under-.
+type Price struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead,omitempty"`
+	CacheWrite float64 `json:"cacheWrite,omitempty"`
+}
+
+// Cost prices usage on model; ok is false when the model has no price.
+func (c Config) Cost(model string, u agent.Usage) (cost float64, ok bool) {
+	p, ok := c.Prices[model]
+	if !ok {
+		return 0, false
+	}
+	cr, cw := p.CacheRead, p.CacheWrite
+	if cr == 0 {
+		cr = p.Input
+	}
+	if cw == 0 {
+		cw = p.Input
+	}
+	return (float64(u.Input)*p.Input + float64(u.Output)*p.Output +
+		float64(u.CacheRead)*cr + float64(u.CacheWrite)*cw) / 1e6, true
 }
 
 func Default() Config {
@@ -48,6 +81,9 @@ func Default() Config {
 			TierCheap:     "opencode-go/glm-5.3-flash",
 			TierDecision:  "opencode-go/gemini-decision-1",
 			TierEmbedding: "opencode-go/qwen3-embedding-8b",
+		},
+		Prices: map[string]Price{
+			"opencode-go/gemini-4-argon": {Input: 4, Output: 20},
 		},
 		MaxBuildRounds:      3,
 		CheckTimeoutSeconds: 600,
@@ -77,9 +113,21 @@ func Load() (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("config.json: %w", err)
 	}
+	// Unmarshal merges into the defaults' maps; these guard "null".
+	if c.Models == nil {
+		c.Models = map[string]string{}
+	}
+	if c.Prices == nil {
+		c.Prices = map[string]Price{}
+	}
 	for tier, model := range Default().Models {
 		if c.Models[tier] == "" {
 			c.Models[tier] = model
+		}
+	}
+	for model, p := range Default().Prices {
+		if _, ok := c.Prices[model]; !ok {
+			c.Prices[model] = p
 		}
 	}
 	return c, nil

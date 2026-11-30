@@ -23,7 +23,7 @@ type State string
 
 const (
 	StateNew          State = "new"
-	StateSpecReview   State = "spec_review"   // waiting on a human
+	StateSpecReview   State = "spec_review" // waiting on a human
 	StateBuilding     State = "building"
 	StateVerifying    State = "verifying"
 	StateResultReview State = "result_review" // waiting on a human
@@ -61,11 +61,15 @@ type Run struct {
 	Started  time.Time   `json:"started"`
 	Ended    time.Time   `json:"ended"`
 	Usage    agent.Usage `json:"usage"`
-	Turns    int         `json:"turns"`
-	Session  string      `json:"session,omitempty"` // malachi session file
-	Log      string      `json:"log"`
-	Outcome  string      `json:"outcome"` // ok, error, aborted
-	Error    string      `json:"error,omitempty"`
+	// Cost is legion's own pricing of Usage (config prices); CostKnown is
+	// false when the model has no price.
+	Cost      float64 `json:"cost"`
+	CostKnown bool    `json:"costKnown"`
+	Turns     int     `json:"turns"`
+	Session   string  `json:"session,omitempty"` // malachi session file
+	Log       string  `json:"log"`
+	Outcome   string  `json:"outcome"` // ok, error, aborted
+	Error     string  `json:"error,omitempty"`
 }
 
 // Checks is one run of the item's acceptance checks, by legion itself.
@@ -229,6 +233,17 @@ func (it *Item) Round() int {
 
 // Path returns a path inside the item directory.
 func (it *Item) Path(name string) string { return filepath.Join(it.dir, name) }
+
+// Cost totals the runs' known costs; complete is false if any run's model
+// had no price.
+func (it *Item) Cost() (total float64, complete bool) {
+	complete = true
+	for _, r := range it.Runs {
+		total += r.Cost
+		complete = complete && r.CostKnown
+	}
+	return total, complete
+}
 
 // Usage totals every run's usage.
 func (it *Item) Usage() agent.Usage {

@@ -11,7 +11,7 @@
       data-init="@get('/events?item={{.ItemID}}')">
 <header class="top">
   <a href="/" class="brand">legion</a>
-  <span class="agents">{{range .Agents}}<span title="{{.Purpose}}"><b>{{.Name}}</b> {{.Model}}</span>{{end}}</span>
+  <span class="agents">{{range .Agents}}<span title="{{.Purpose}}"><b>{{.Name}}</b> {{.Model}}{{if .MaxCost}} ≤${{printf "%.2f" .MaxCost}}{{end}}</span>{{end}}</span>
 </header>
 <p class="error" data-show="$error" data-text="$error" style="display:none"></p>
 <main>
@@ -63,7 +63,7 @@
       {{template "state-help" $it.State}}
     </p>
     <p class="sub mono">{{$it.Repo}} · {{$it.Branch}}{{if $it.Base}} from {{short $it.Base}}{{end}} · {{$it.ID}}</p>
-    {{with $it.Usage}}<p class="sub">{{tokens .TotalTokens}} tokens · {{cost .Cost.Total}}</p>{{end}}
+    {{if $it.Runs}}<p class="sub">{{tokens $it.Usage.TotalTokens}} tokens · {{itemcost $it}}</p>{{end}}
   </div>
 
   {{if eq (printf "%s" $it.State) "spec_review" "result_review" "failed"}}
@@ -121,7 +121,7 @@
       {{range $it.Runs}}<tr>
         <td><a href="/items/{{$it.ID}}/file?path={{rel $it .Log}}" target="_blank">{{.Agent}}</a></td>
         <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{.Turns}}</td>
-        <td>{{tokens .Usage.TotalTokens}}</td><td>{{cost .Usage.Cost.Total}}</td>
+        <td>{{tokens .Usage.TotalTokens}}</td><td>{{if .CostKnown}}{{cost .Cost}}{{else}}<span class="meta" title="no price configured for this model">?</span>{{end}}</td>
         <td>{{dur .Started .Ended}}</td><td class="o-{{.Outcome}}">{{.Outcome}}</td>
       </tr>{{end}}
     </table>

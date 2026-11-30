@@ -5,6 +5,7 @@ package agentrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,7 +28,17 @@ type Spec struct {
 	Prompt   string
 	LogPath  string    // human-readable transcript
 	Progress io.Writer // one line per tool call; nil for none
+	// Price prices usage on Model; ok false means unknown. With a known
+	// price, the run is aborted once it costs more than Agent.MaxCost.
+	Price func(agent.Usage) (cost float64, ok bool)
+
+	// Home and Provider replace malachi's home and provider (tests).
+	Home     string
+	Provider agent.Provider
 }
+
+// ErrOverBudget means the run was stopped at its cost cap.
+var ErrOverBudget = errors.New("over budget")
 
 type Result struct {
 	Run  item.Run
@@ -62,6 +73,8 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		Trust:         "yes",
 		Sandbox:       "on",
 		Network:       "off",
+		Home:          s.Home,
+		Provider:      s.Provider,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("open %s session: %w", s.Agent.Name, err))
@@ -73,6 +86,30 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 			return fail(fmt.Errorf("allow reading %s: %w", dir, err))
 		}
 	}
+
+	// The budget is checked on the harness, whose listeners run inline on
+	// the agent loop: aborting there stops the run before its next provider
+	// call. (Session subscribers are delivered later, on another goroutine.)
+	var over bool
+	unsubBudget := sess.Harness.Subscribe(func(e agent.Event) {
+		end, ok := e.(*agent.MessageEndEvent)
+		if !ok {
+			return
+		}
+		m, ok := end.Message.(*agent.AssistantMessage)
+		if !ok {
+			return
+		}
+		run.Usage = run.Usage.Add(m.Usage)
+		if s.Price != nil {
+			run.Cost, run.CostKnown = s.Price(run.Usage)
+		}
+		if run.CostKnown && s.Agent.MaxCost > 0 && run.Cost > s.Agent.MaxCost && !over {
+			over = true
+			sess.Abort()
+		}
+	})
+	defer unsubBudget()
 
 	var last *agent.AssistantMessage
 	unsub := sess.Subscribe(func(e any) {
@@ -91,7 +128,6 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 			run.Turns++
 		case *agent.MessageEndEvent:
 			if m, ok := e.Message.(*agent.AssistantMessage); ok {
-				run.Usage = run.Usage.Add(m.Usage)
 				last = m
 				if t := strings.TrimSpace(m.Text()); t != "" {
 					fmt.Fprintf(logf, "\n## assistant\n\n%s\n\n", t)
@@ -118,6 +154,16 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	}
 	if ctx.Err() != nil {
 		run.Outcome = "aborted"
+	}
+	if over {
+		fmt.Fprintf(logf, "\n[legion: stopped at $%.2f, over the $%.2f cap]\n", run.Cost, s.Agent.MaxCost)
+		if s.Progress != nil {
+			fmt.Fprintf(s.Progress, "  %s · stopped: $%.2f is over its $%.2f cap\n", s.Agent.Name, run.Cost, s.Agent.MaxCost)
+		}
+		run.Outcome = "over_budget"
+		run.Error = fmt.Sprintf("cost $%.2f passed the $%.2f cap (raise agents.%s.maxCost in config.json to allow more)", run.Cost, s.Agent.MaxCost, s.Agent.Name)
+		res.Run = run
+		return res, fmt.Errorf("%s run: %w: %s", s.Agent.Name, ErrOverBudget, run.Error)
 	}
 	res.Run = run
 	if run.Outcome != "ok" {

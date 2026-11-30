@@ -20,16 +20,27 @@ type Agent struct {
 	Tier     string
 	Model    string // pinned by config; empty means the tier's model
 	Thinking string
+	MaxCost  float64  // USD per run; enforced when the model has a price
 	Tools    []string // malachi built-ins; see coding.Options.Tools
 	Role     string   // opens the system prompt
 }
 
 var builtin = []Agent{
 	{
+		Name:     "scout",
+		Purpose:  "explores the repository and briefs the spec agent, so the strong model reads less",
+		Tier:     config.TierWork,
+		Thinking: "low",
+		MaxCost:  0.50,
+		// Read-only: its brief is its final message, which legion saves.
+		Tools: []string{"read", "grep", "glob"},
+	},
+	{
 		Name:     "spec",
 		Purpose:  "turns a request into SPEC.md and acceptance checks a human approves",
 		Tier:     config.TierStrong,
-		Thinking: "high",
+		Thinking: "medium",
+		MaxCost:  1.50,
 		// No bash: it reads the code and writes the spec. legion runs the
 		// checks itself to record the baseline.
 		Tools: []string{"read", "grep", "glob", "write", "edit"},
@@ -39,6 +50,7 @@ var builtin = []Agent{
 		Purpose:  "implements the approved spec in its own worktree until the checks pass",
 		Tier:     config.TierWork,
 		Thinking: "medium",
+		MaxCost:  1.00,
 		Tools:    []string{"read", "grep", "glob", "bash", "edit", "write", "jobs"},
 	},
 	{
@@ -46,6 +58,7 @@ var builtin = []Agent{
 		Purpose:  "judges the builder's diff against the spec with fresh eyes",
 		Tier:     config.TierWork,
 		Thinking: "medium",
+		MaxCost:  0.50,
 		Tools:    []string{"read", "grep", "glob", "bash"},
 	},
 }
@@ -71,6 +84,9 @@ func Get(cfg config.Config, name string) (Agent, error) {
 			}
 			if o.Tools != nil {
 				a.Tools = o.Tools
+			}
+			if o.MaxCost > 0 {
+				a.MaxCost = o.MaxCost
 			}
 		}
 		return a, nil
