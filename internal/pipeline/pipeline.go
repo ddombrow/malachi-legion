@@ -450,7 +450,9 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 	}
 	res, err := agentrun.Run(ctx, s)
 	it.Runs = append(it.Runs, res.Run)
-	if res.Run.CostKnown {
+	if res.Run.Session == "" {
+		// The session never opened; there is nothing to report.
+	} else if res.Run.CostKnown {
 		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens, $%.3f", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, res.Run.Cost))
 	} else {
 		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens (no price for %s)", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, s.Model))

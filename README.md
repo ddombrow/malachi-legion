@@ -19,6 +19,10 @@ bin/legion approve|revise|reject ID [why]  # decide, then continue
 bin/legion ls | show ID | agents
 ```
 
+Put provider keys in `~/.legion/.env` (`OPENCODE_API_KEY=…`; `chmod 600`). legion
+loads it at startup, separately from malachi's own `.env`, and malachi
+withholds those variables from every command an agent runs.
+
 Accepting commits to the item's branch `legion/<id>` in the target
 repository; merging it is up to you.
 

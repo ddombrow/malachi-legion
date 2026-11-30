@@ -15,10 +15,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ddombrow/malachi/coding"
 	"github.com/ddombrow/malachi/sandbox"
 
 	"github.com/ddombrow/malachi-legion/internal/config"
@@ -50,6 +52,11 @@ func run(args []string) error {
 		return err
 	}
 	home := config.Home()
+	// legion's own secrets, such as provider API keys. malachi records the
+	// names it loads and withholds them from every command an agent runs.
+	if err := coding.LoadDotEnv(filepath.Join(home, ".env")); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -146,6 +153,9 @@ func serve(ctx context.Context, cfg config.Config, home string, args []string) e
 	parallel := fs.Int("parallel", 2, "items that may run at once")
 	_ = fs.Parse(args)
 
+	if os.Getenv("OPENCODE_API_KEY") == "" {
+		log.Printf("warning: OPENCODE_API_KEY is not set; add it to %s", filepath.Join(home, ".env"))
+	}
 	r := pipeline.New(cfg, home, nil)
 	s := web.New(ctx, r, *repo, *parallel)
 	s.Resume()

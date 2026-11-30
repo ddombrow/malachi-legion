@@ -77,6 +77,10 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		Provider:      s.Provider,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), "is not set") {
+			// malachi's message points at its own .env; legion has its own.
+			err = fmt.Errorf("%w (legion reads API keys from $LEGION_HOME/.env, by default ~/.legion/.env)", err)
+		}
 		return fail(fmt.Errorf("open %s session: %w", s.Agent.Name, err))
 	}
 	defer sess.Close()
