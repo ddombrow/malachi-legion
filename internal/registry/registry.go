@@ -18,6 +18,7 @@ type Agent struct {
 	Name     string
 	Purpose  string
 	Tier     string
+	Model    string // pinned by config; empty means the tier's model
 	Thinking string
 	Tools    []string // malachi built-ins; see coding.Options.Tools
 	Role     string   // opens the system prompt
@@ -64,6 +65,7 @@ func Get(cfg config.Config, name string) (Agent, error) {
 			if o.Tier != "" {
 				a.Tier = o.Tier
 			}
+			a.Model = o.Model
 			if o.Thinking != "" {
 				a.Thinking = o.Thinking
 			}
@@ -85,4 +87,12 @@ func All(cfg config.Config) []Agent {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ResolveModel is the model a serves on: its pinned model, else its tier's.
+func ResolveModel(cfg config.Config, a Agent) (string, error) {
+	if a.Model != "" {
+		return a.Model, nil
+	}
+	return cfg.Model(a.Tier)
 }

@@ -396,7 +396,7 @@ func (r *Runner) agent(name string) (registry.Agent, string, error) {
 	if err != nil {
 		return a, "", err
 	}
-	model, err := r.Cfg.Model(a.Tier)
+	model, err := registry.ResolveModel(r.Cfg, a)
 	return a, model, err
 }
 

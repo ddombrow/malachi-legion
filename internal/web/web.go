@@ -125,7 +125,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		v.ItemID, v.Detail = d.Item.ID, d
 	}
 	for _, a := range registry.All(s.Runner.Cfg) {
-		m, _ := s.Runner.Cfg.Model(a.Tier)
+		m, _ := registry.ResolveModel(s.Runner.Cfg, a)
 		v.Agents = append(v.Agents, agentView{a, m})
 	}
 	s.render(w, "page", v)

@@ -32,7 +32,10 @@ type Config struct {
 }
 
 type AgentOverride struct {
-	Tier     string   `json:"tier,omitempty"`
+	Tier string `json:"tier,omitempty"`
+	// Model pins one agent to a model, bypassing its tier: for example a
+	// verifier from a different model family than the builder.
+	Model    string   `json:"model,omitempty"`
 	Thinking string   `json:"thinking,omitempty"`
 	Tools    []string `json:"tools,omitempty"`
 }

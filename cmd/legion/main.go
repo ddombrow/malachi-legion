@@ -59,7 +59,7 @@ func run(args []string) error {
 		return serve(ctx, cfg, home, args)
 	case "agents":
 		for _, a := range registry.All(cfg) {
-			m, _ := cfg.Model(a.Tier)
+			m, _ := registry.ResolveModel(cfg, a)
 			fmt.Printf("%-9s %-7s %-34s %s\n          tools: %s\n", a.Name, a.Tier, m, a.Purpose, strings.Join(a.Tools, ", "))
 		}
 		return nil
