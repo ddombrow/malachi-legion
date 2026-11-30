@@ -6,7 +6,8 @@ two checkpoints. Proof of concept, built to be used on real repositories
 (first: gusto).
 
 ```text
-request ─► scout ─► spec agent ─► ⏸ you: approve spec ─► builder ⇄ checks + verifier ─► ⏸ you: accept ─► commit on legion/<id>
+request ─► scout ─► spec agent ⇄ spec validation ─► ⏸ you: approve spec
+        ─► builder ⇄ checks + gate + verifier ─► final review ─► ⏸ you: accept ─► commit on legion/<id>
 ```
 
 ## Use
@@ -19,18 +20,22 @@ bin/legion approve|revise|reject ID [why]  # decide, then continue
 bin/legion ls | show ID | agents
 ```
 
-Put provider keys in `~/.legion/.env` (`OPENCODE_API_KEY=…`; `chmod 600`). legion
-loads it at startup, separately from malachi's own `.env`, and malachi
-withholds those variables from every command an agent runs.
+Put provider keys in `~/.legion/secrets.env` (`OPENCODE_API_KEY=…`;
+`chmod 600`). legion loads it at startup, separately from malachi's own
+`.env`, and malachi withholds those variables from every command an agent
+runs. It is deliberately not called `.env`: worktrees live under
+`~/.legion`, and tools such as `just` search parent directories for one.
 
 Accepting commits to the item's branch `legion/<id>` in the target
 repository; merging it is up to you.
 
 ## How it works
 
-- **Registry** (`internal/registry`): scout, spec, builder, verifier. The
-  scout (cheap) explores the repository and briefs the spec agent, so the
-  strong model reads a few files instead of searching. Each names a
+- **Registry** (`internal/registry`): scout, spec, builder, verifier,
+  reviewer. The scout (cheap) explores the repository and briefs the spec
+  agent, so the strong model reads a few files instead of searching. The
+  reviewer (strong) runs once, on work that passed everything else, and
+  judges it against the original request; its questions are shown to you. Each names a
   model *tier*, a thinking level and the malachi tools it gets; role prompts
   are in `roles/`. Each runs as an embedded `coding.Session`.
 - **Tiers** (`~/.legion/config.json`): `strong` (scarce; the spec agent),
@@ -47,6 +52,20 @@ repository; merging it is up to you.
   restoring the original test files, and records any the builder changed.
   The builder runs them as its checkpoint but cannot make them pass by
   editing them.
+- **The spec is validated before you see it**: its test files must parse
+  (the repo's `syntax` command), be new files, and not be named after
+  legion. Invalid specs go back to the spec agent up to `maxSpecAttempts`
+  times. If the verifier later finds the checks defective, the item goes
+  back to the spec agent rather than round after round of building.
+- **Per-repository settings** (`repos` in config.json):
+  `{"~/code/gusto": {"syntax": "gofmt -l -e", "gate": "just ci", "links": ["web/node_modules"]}}`.
+  The gate is the repository's own bar, run by legion every round. `links`
+  are gitignored directories symlinked read-only from the main checkout so
+  the gate runs offline; they are never committed. Debug a command with
+  `legion sandbox -dir DIR -read DIR -- cmd`, which runs it as legion does.
+- **Accepting** work that has not passed everything needs a reason, which
+  is recorded and goes into the commit message. The subject comes from the
+  builder's `Commit:` line, the body from the spec's Goal.
 - **Isolation.** Each item gets a git worktree under `~/.legion/items/<id>/wt`
   (gitignored files such as `.env` are not there). The sandbox lets agents
   write only their working directory; the spec is read-only to the builder,
@@ -62,7 +81,7 @@ repository; merging it is up to you.
 
 ## Limits, for now
 
-- No network for agents or checks: frontend work that needs `npm install`
-  in the worktree will not build.
+- No network for agents or checks (commands get a private loopback):
+  anything that needs to download dependencies will not build; link them.
 - Builder/verifier loops repeat up to `maxBuildRounds` (3) before asking you.
 - An interrupted agent run restarts its step from scratch.

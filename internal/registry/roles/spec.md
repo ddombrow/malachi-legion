@@ -26,10 +26,23 @@ Write exactly these:
    tests you add. It runs without network access.
 3. `checks/files/<repo-relative path>`: new test files, placed at the path
    they belong at in the repository, for example
-   `checks/files/internal/store/search_legion_test.go`. They are copied into
-   the repository before every check run, overwriting what is there. Name
-   them so they cannot collide with existing files. They should fail against
-   today's code and pass once the spec is met.
+   `checks/files/internal/store/source_filter_test.go`. They are copied into
+   the repository before every check run. They are part of the change and
+   will be committed with it, so:
+   - Name them after what they test, the way the project names its tests.
+     Never put "legion" or anything about this process in a name.
+   - They must be new files: never a path that already exists.
+   - Write them as carefully as production code. You cannot run them, and
+     a test file that does not parse wastes every round after it. Watch
+     string escaping in particular (`\n` inside quotes, never a real line
+     break; escaped quotes).
+   They should fail against today's code (it is fine if they do not compile
+   yet because they call what the builder will add) and pass once the spec
+   is met.
+
+legion checks your files before a human sees them (that the test files
+parse, that none overwrites an existing file) and sends them back to you
+with what is wrong.
 
 Prefer few, sharp checks to many shallow ones. Test behaviour, not
 implementation details a builder might reasonably choose differently. When

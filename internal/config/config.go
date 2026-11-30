@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ddombrow/malachi/agent"
 )
@@ -30,8 +31,16 @@ type Config struct {
 	Prices map[string]Price `json:"prices,omitempty"`
 	// Agents override the registry's built-in definitions by name.
 	Agents map[string]AgentOverride `json:"agents,omitempty"`
+	// Repos holds per-repository settings, keyed by path ("~/" allowed).
+	Repos map[string]Repo `json:"repos,omitempty"`
 	// MaxBuildRounds bounds build → verify loops before a human is asked.
 	MaxBuildRounds int `json:"maxBuildRounds"`
+	// MaxSpecAttempts bounds how often legion sends a spec back to the spec
+	// agent on its own (invalid checks) before showing it to a human anyway.
+	MaxSpecAttempts int `json:"maxSpecAttempts"`
+	// FinalReview has the strong-tier reviewer judge work that passed
+	// everything else, against the original request, before a human sees it.
+	FinalReview bool `json:"finalReview"`
 	// CheckTimeoutSeconds bounds one run of an item's checks.
 	CheckTimeoutSeconds int `json:"checkTimeoutSeconds"`
 }
@@ -45,6 +54,40 @@ type AgentOverride struct {
 	Tools    []string `json:"tools,omitempty"`
 	// MaxCost aborts a run of this agent once it has cost this many USD.
 	MaxCost float64 `json:"maxCost,omitempty"`
+}
+
+// Repo is how legion checks work in one repository. Commands run from the
+// worktree root in the sandbox, with no network.
+type Repo struct {
+	// Syntax checks that the spec's test files parse; legion appends their
+	// paths. Run before a human sees the spec. Example: "gofmt -l -e".
+	Syntax string `json:"syntax,omitempty"`
+	// Gate is the repository's own quality bar, run by legion on every
+	// round, independent of the spec's checks. Example: "just ci".
+	Gate string `json:"gate,omitempty"`
+	// Links are gitignored directories symlinked from the main checkout
+	// into each worktree, read-only, so the gate can run offline. Example:
+	// "web/node_modules". They are never committed.
+	Links []string `json:"links,omitempty"`
+}
+
+// Repo returns the settings for the repository at path. Without any, a Go
+// module gets a gofmt syntax check and no gate.
+func (c Config) Repo(path string) Repo {
+	home, _ := os.UserHomeDir()
+	for k, r := range c.Repos {
+		if strings.HasPrefix(k, "~/") {
+			k = filepath.Join(home, k[2:])
+		}
+		if filepath.Clean(k) == filepath.Clean(path) {
+			return r
+		}
+	}
+	var r Repo
+	if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+		r.Syntax = "gofmt -l -e"
+	}
+	return r
 }
 
 // Price is USD per million tokens. Cache prices left at zero are charged at
@@ -86,6 +129,8 @@ func Default() Config {
 			"opencode-go/gemini-4-argon": {Input: 4, Output: 20},
 		},
 		MaxBuildRounds:      3,
+		MaxSpecAttempts:     3,
+		FinalReview:         true,
 		CheckTimeoutSeconds: 600,
 	}
 }

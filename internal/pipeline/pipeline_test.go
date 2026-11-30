@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/sandbox"
 
 	"github.com/ddombrow/malachi-legion/internal/config"
@@ -159,5 +160,164 @@ func write(t *testing.T, path, s string) {
 	}
 	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// goRepo is a git repository holding a small Go module.
+func goRepo(t *testing.T) string {
+	t.Helper()
+	dir := gitRepo(t)
+	write(t, filepath.Join(dir, "go.mod"), "module example.com/x\n\ngo 1.22\n")
+	write(t, filepath.Join(dir, "x.go"), "package x\n\nfunc One() int { return 1 }\n")
+	write(t, filepath.Join(dir, "x_test.go"), "package x\n")
+	for _, args := range [][]string{{"add", "."}, {"commit", "-q", "-m", "module"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func homeTemp(t *testing.T) string {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	lh, err := os.MkdirTemp(home, ".legion-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(lh) })
+	return lh
+}
+
+// A spec whose test file does not parse, overwrites a file, or is named
+// after legion never reaches a human unflagged.
+func TestValidateSpec(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	r := New(config.Default(), homeTemp(t), nil)
+	it, err := r.Create(goRepo(t), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureWorktree(it); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nDo x.\n")
+	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "go test ./...\n")
+	write(t, filepath.Join(it.ChecksDir(), "files", "two_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) { t.Error(\"want\n2\") }\n")
+	write(t, filepath.Join(it.ChecksDir(), "files", "x_test.go"), "package x\n")
+	write(t, filepath.Join(it.ChecksDir(), "files", "legion_test.go"), "package x\n")
+
+	got, err := r.validateSpec(context.Background(), it, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"do not parse", "two_test.go", "replace an existing file", "x_test.go", "named after the factory"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("problems lack %q:\n%s", want, got)
+		}
+	}
+
+	os.Remove(filepath.Join(it.ChecksDir(), "files", "x_test.go"))
+	os.Remove(filepath.Join(it.ChecksDir(), "files", "legion_test.go"))
+	write(t, filepath.Join(it.ChecksDir(), "files", "two_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) { if Two() != 2 { t.Error(\"want\\n2\") } }\n")
+	// Calling what the builder has yet to add is fine: it parses.
+	if got, err := r.validateSpec(context.Background(), it, 2); err != nil || got != "" {
+		t.Fatalf("valid spec: %q, %v", got, err)
+	}
+}
+
+func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
+	lh := homeTemp(t)
+	repo := gitRepo(t)
+	cfg := config.Default()
+	cfg.FinalReview = false
+	cfg.Repos = map[string]config.Repo{repo: {Links: []string{"deps"}}}
+	write(t, filepath.Join(repo, "deps", "lib.txt"), "dep\n") // untracked, like node_modules
+	r := New(cfg, lh, nil)
+	it, err := r.Create(repo, "a long request that should not become the commit subject at all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureWorktree(it); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(filepath.Join(it.Worktree(), "deps")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("deps not linked: %v", err)
+	}
+	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "# Spec\n\n## Goal\n\nMake b.txt say two, so that readers see two.\n\n## Scope\n\nb.txt\n")
+	write(t, filepath.Join(it.Worktree(), "b.txt"), "two\n")
+	write(t, filepath.Join(it.LogDir(), "builder-1-report.md"), "Did it.\n\nCommit: Make b.txt say two\n")
+	it.Runs = append(it.Runs, item.Run{Agent: "builder", Round: 1})
+	it.Checks = append(it.Checks, item.Checks{Label: "round-1", Passed: false, Output: "review/x.txt"})
+	it.State = item.StateResultReview
+
+	if err := r.Decide(it, Approve, ""); err == nil || !strings.Contains(err.Error(), "needs a reason") {
+		t.Fatalf("accepting failing work without a reason: %v", err)
+	}
+	if err := r.Decide(it, Approve, "the check is wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if !it.Decisions[len(it.Decisions)-1].Override {
+		t.Fatal("override not recorded")
+	}
+	msg, _ := exec.Command("git", "-C", repo, "log", "-1", "--format=%B", it.Branch).CombinedOutput()
+	if !strings.HasPrefix(string(msg), "Make b.txt say two\n\nMake b.txt say two, so that readers see two.") || !strings.Contains(string(msg), "the check is wrong") {
+		t.Fatalf("commit message:\n%s", msg)
+	}
+	files, _ := exec.Command("git", "-C", repo, "show", "--name-only", "--format=", it.Branch).CombinedOutput()
+	if strings.Contains(string(files), "deps") || !strings.Contains(string(files), "b.txt") {
+		t.Fatalf("committed files:\n%s", files)
+	}
+}
+
+// When the verifier says the checks are broken, the item goes back to the
+// spec agent instead of round after round of building.
+func TestDefectiveChecksGoBackToSpec(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	cfg := config.Default()
+	r := New(cfg, homeTemp(t), nil)
+	r.malachiHome = t.TempDir()
+	r.provider = fake.New(fake.Text("The tests do not parse.\n```json\n{\"verdict\":\"fail\",\"summary\":\"chat_test.go has a raw newline in a string\",\"checksDefective\":true}\n```"))
+	it, err := r.Create(gitRepo(t), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureWorktree(it); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nx\n")
+	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "exit 2\n")
+	it.Runs = append(it.Runs, item.Run{Agent: "builder", Round: 1})
+	it.SpecAttempts = 0
+	it.State = item.StateVerifying
+
+	var seen []item.Run
+	r.Notify = func(e Event) {
+		if run, ok := r.Current(it.ID); ok && e.Changed {
+			seen = append(seen, run)
+		}
+	}
+	if err := r.verify(context.Background(), it); err != nil {
+		t.Fatal(err)
+	}
+	if it.State != item.StateNew || !strings.Contains(it.Feedback, "raw newline") {
+		t.Fatalf("state %s, feedback %q", it.State, it.Feedback)
+	}
+	var agents []string
+	for _, s := range seen {
+		agents = append(agents, s.Agent)
+		if s.Outcome != "running" {
+			t.Fatalf("current run outcome %q", s.Outcome)
+		}
+	}
+	if !strings.Contains(strings.Join(agents, ","), "checks") || !strings.Contains(strings.Join(agents, ","), "verifier") {
+		t.Fatalf("live runs seen: %v", agents)
+	}
+	if _, ok := r.Current(it.ID); ok {
+		t.Fatal("a current run is left after the step")
 	}
 }

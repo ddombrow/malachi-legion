@@ -23,6 +23,7 @@ import (
 	"github.com/ddombrow/malachi/coding"
 	"github.com/ddombrow/malachi/sandbox"
 
+	"github.com/ddombrow/malachi-legion/internal/checks"
 	"github.com/ddombrow/malachi-legion/internal/config"
 	"github.com/ddombrow/malachi-legion/internal/item"
 	"github.com/ddombrow/malachi-legion/internal/pipeline"
@@ -54,7 +55,9 @@ func run(args []string) error {
 	home := config.Home()
 	// legion's own secrets, such as provider API keys. malachi records the
 	// names it loads and withholds them from every command an agent runs.
-	if err := coding.LoadDotEnv(filepath.Join(home, ".env")); err != nil {
+	// Not named .env: worktrees live under home, and tools such as just
+	// search parent directories for a .env to load.
+	if err := coding.LoadDotEnv(filepath.Join(home, "secrets.env")); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -64,6 +67,29 @@ func run(args []string) error {
 	switch cmd {
 	case "serve":
 		return serve(ctx, cfg, home, args)
+	case "sandbox":
+		// Debugging a repo's gate or syntax command: run it as legion would.
+		fs := flag.NewFlagSet("sandbox", flag.ExitOnError)
+		dir := fs.String("dir", ".", "directory to run in (writable)")
+		var readable stringList
+		fs.Var(&readable, "read", "extra readable directory (repeatable)")
+		_ = fs.Parse(args)
+		if fs.NArg() == 0 {
+			return errors.New("usage: legion sandbox [-dir DIR] [-read DIR]... -- command [args]")
+		}
+		abs, err := filepath.Abs(*dir)
+		if err != nil {
+			return err
+		}
+		code, out, err := checks.Exec(ctx, abs, readable, 20*time.Minute, fs.Arg(0), fs.Args()[1:]...)
+		os.Stdout.Write(out)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("exit %d", code)
+		}
+		return nil
 	case "agents":
 		for _, a := range registry.All(cfg) {
 			m, _ := registry.ResolveModel(cfg, a)
@@ -154,7 +180,7 @@ func serve(ctx context.Context, cfg config.Config, home string, args []string) e
 	_ = fs.Parse(args)
 
 	if os.Getenv("OPENCODE_API_KEY") == "" {
-		log.Printf("warning: OPENCODE_API_KEY is not set; add it to %s", filepath.Join(home, ".env"))
+		log.Printf("warning: OPENCODE_API_KEY is not set; add it to %s", filepath.Join(home, "secrets.env"))
 	}
 	r := pipeline.New(cfg, home, nil)
 	s := web.New(ctx, r, *repo, *parallel)
@@ -172,3 +198,8 @@ func serve(ctx context.Context, cfg config.Config, home string, args []string) e
 	}
 	return nil
 }
+
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }

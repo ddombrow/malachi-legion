@@ -318,6 +318,13 @@ func (s *Server) list(active string) listView {
 type detailView struct {
 	Item       *item.Item
 	Running    bool
+	Current    *item.Run // the run in progress, if any
+	Ready      bool      // the latest round passed everything
+	Problems   []string  // what it did not pass
+	Gate       *checkView
+	GateCmd    string
+	Syntax     *checkView
+	Review     *pipeline.Verdict
 	Spec       template.HTML
 	Summary    template.HTML
 	CheckFiles []string
@@ -354,13 +361,26 @@ func (s *Server) detail(id string) (*detailView, error) {
 	})
 	for i := range it.Checks {
 		c := &checkView{Checks: it.Checks[i], Tail: tail(it.Path(it.Checks[i].Output), 40)}
-		if c.Label == "baseline" {
-			d.Baseline = c
+		switch c.Kind {
+		case "gate":
+			d.Gate = c
+		case "syntax":
+			d.Syntax = c
+		default:
+			if c.Label == "baseline" {
+				d.Baseline = c
+			}
+			d.Latest = c
 		}
-		d.Latest = c
 	}
+	d.GateCmd = s.Runner.Cfg.Repo(it.Repo).Gate
+	if run, ok := s.Runner.Current(it.ID); ok {
+		d.Current = &run
+	}
+	d.Ready, d.Problems = s.Runner.Readiness(it)
 	if round := it.Round(); round > 0 {
 		d.Verdict = pipeline.ReadVerdict(it, round)
+		d.Review = pipeline.ReadReview(it, round)
 		d.Diff, d.DiffCut = readDiff(filepath.Join(it.ReviewDir(), fmt.Sprintf("diff-%d.patch", round)), 1500)
 	}
 	d.Activity = lastLines(it.Path("activity.log"), 200)
@@ -461,7 +481,7 @@ var funcs = template.FuncMap{
 	},
 	"dur": func(a, b time.Time) string {
 		if b.IsZero() {
-			return "…"
+			b = time.Now() // still running
 		}
 		return b.Sub(a).Round(time.Second).String()
 	},

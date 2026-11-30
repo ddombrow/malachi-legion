@@ -87,20 +87,47 @@ func Run(ctx context.Context, checksDir, worktree string, readable []string, tim
 	if _, err := os.Stat(script); err != nil {
 		return res, errors.New("the spec has no checks/check.sh")
 	}
+	res.ExitCode, res.Output, err = Exec(ctx, worktree, append([]string{checksDir}, readable...), timeout, "bash", script)
+	return res, err
+}
+
+// Files lists the spec's test files, relative to the repository root.
+func Files(checksDir string) []string {
+	var out []string
+	src := filepath.Join(checksDir, "files")
+	_ = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(src, path)
+			out = append(out, rel)
+		}
+		return nil
+	})
+	return out
+}
+
+// Exec runs a command in dir under malachi's sandbox: writes only in dir
+// (and temp and build caches), reads also in readable, no network but a
+// private loopback, and the
+// small environment malachi gives its own commands, so no API keys. A
+// non-zero exit is a result, not an error.
+func Exec(ctx context.Context, dir string, readable []string, timeout time.Duration, name string, args ...string) (exitCode int, output []byte, err error) {
 	pol := sandbox.Build(sandbox.Config{
-		Cwd:      worktree,
-		Home:     coding.Home(),
-		NoNet:    true,
-		Readable: append([]string{checksDir}, readable...),
+		Cwd:   dir,
+		Home:  coding.Home(),
+		NoNet: true,
+		// A private loopback, so tests can serve on localhost; it reaches
+		// neither the host's services nor the network.
+		Loopback:      true,
+		LoopbackAsked: true,
+		Readable:      readable,
 	})
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd, err := sandbox.Command(ctx, pol, "bash", script)
+	cmd, err := sandbox.Command(ctx, pol, name, args...)
 	if err != nil {
-		return res, err
+		return 0, nil, err
 	}
-	cmd.Dir = worktree
-	// The small environment malachi gives its own commands: no API keys.
+	cmd.Dir = dir
 	cmd.Env = coding.ToolOptions{}.EnvironmentFor([]string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOTOOLCHAIN", "GOFLAGS"})
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -109,17 +136,15 @@ func Run(ctx context.Context, checksDir, worktree string, readable []string, tim
 	if err == nil {
 		err = cmd.Wait()
 	}
-	res.Output = out.Bytes()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
+		return 0, out.Bytes(), nil
 	case errors.As(err, &exit):
-		res.ExitCode = exit.ExitCode()
 		if ctx.Err() != nil {
-			res.Output = append(res.Output, []byte("\n[legion: checks timed out]\n")...)
+			out.WriteString("\n[legion: timed out]\n")
 		}
-	default:
-		return res, err
+		return exit.ExitCode(), out.Bytes(), nil
 	}
-	return res, nil
+	return 0, out.Bytes(), err
 }

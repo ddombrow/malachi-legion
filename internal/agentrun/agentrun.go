@@ -31,6 +31,9 @@ type Spec struct {
 	// Price prices usage on Model; ok false means unknown. With a known
 	// price, the run is aborted once it costs more than Agent.MaxCost.
 	Price func(agent.Usage) (cost float64, ok bool)
+	// OnUpdate receives the run so far: when the session opens and after
+	// every model reply. It runs on the agent loop; keep it quick.
+	OnUpdate func(item.Run)
 
 	// Home and Provider replace malachi's home and provider (tests).
 	Home     string
@@ -79,7 +82,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	if err != nil {
 		if strings.Contains(err.Error(), "is not set") {
 			// malachi's message points at its own .env; legion has its own.
-			err = fmt.Errorf("%w (legion reads API keys from $LEGION_HOME/.env, by default ~/.legion/.env)", err)
+			err = fmt.Errorf("%w (legion reads API keys from $LEGION_HOME/secrets.env, by default ~/.legion/secrets.env)", err)
 		}
 		return fail(fmt.Errorf("open %s session: %w", s.Agent.Name, err))
 	}
@@ -96,8 +99,19 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	// The budget is checked on the harness, whose listeners run inline on
 	// the agent loop: aborting there stops the run before its next provider
 	// call. (Session subscribers are delivered later, on another goroutine.)
+	update := func() {
+		if s.OnUpdate != nil {
+			s.OnUpdate(run)
+		}
+	}
+	update()
 	var over bool
 	unsubBudget := sess.Harness.Subscribe(func(e agent.Event) {
+		if _, ok := e.(*agent.TurnEndEvent); ok {
+			run.Turns++
+			update()
+			return
+		}
 		end, ok := e.(*agent.MessageEndEvent)
 		if !ok {
 			return
@@ -110,6 +124,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		if s.Price != nil {
 			run.Cost, run.CostKnown = s.Price(run.Usage)
 		}
+		update()
 		if run.CostKnown && s.Agent.MaxCost > 0 && run.Cost > s.Agent.MaxCost && !over {
 			over = true
 			sess.Abort()
@@ -130,8 +145,6 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 			if e.IsError {
 				fmt.Fprintf(logf, "  ✗ %s failed\n", e.ToolName)
 			}
-		case *agent.TurnEndEvent:
-			run.Turns++
 		case *agent.MessageEndEvent:
 			if m, ok := e.Message.(*agent.AssistantMessage); ok {
 				last = m

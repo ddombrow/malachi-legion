@@ -1,6 +1,7 @@
 // Package pipeline moves work items through legion's flow:
 //
-//	new → spec agent → ⏸ spec review → builder ⇄ checks + verifier → ⏸ result review → accepted
+//	new → scout → spec agent ⇄ legion's spec validation → ⏸ spec review
+//	    → builder ⇄ checks + gate + verifier → final review → ⏸ result review → accepted
 //
 // It is a resumable state machine. Advance runs an item until it parks on a
 // human or finishes; Decide records a human's decision and changes the state
@@ -44,12 +45,40 @@ type Runner struct {
 	Home   string
 	Notify func(Event) // may be nil
 
+	// provider and malachiHome replace the real ones in tests.
+	provider    agent.Provider
+	malachiHome string
+
 	mu      sync.Mutex
 	running map[string]bool
+	current map[string]item.Run // what each running item is doing now
 }
 
 func New(cfg config.Config, home string, notify func(Event)) *Runner {
-	return &Runner{Cfg: cfg, Home: home, Notify: notify, running: map[string]bool{}}
+	return &Runner{Cfg: cfg, Home: home, Notify: notify, running: map[string]bool{}, current: map[string]item.Run{}}
+}
+
+// Current returns what the item is doing right now, as a run whose Outcome
+// is "running", or false when nothing is.
+func (r *Runner) Current(id string) (item.Run, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run, ok := r.current[id]
+	return run, ok
+}
+
+func (r *Runner) setCurrent(it *item.Item, run item.Run) {
+	run.Outcome = "running"
+	r.mu.Lock()
+	r.current[it.ID] = run
+	r.mu.Unlock()
+	r.changed(it)
+}
+
+func (r *Runner) clearCurrent(it *item.Item) {
+	r.mu.Lock()
+	delete(r.current, it.ID)
+	r.mu.Unlock()
 }
 
 // ErrBusy means the item is already being advanced.
@@ -109,6 +138,8 @@ func (r *Runner) Advance(ctx context.Context, it *item.Item) error {
 			err = r.build(ctx, it)
 		case item.StateVerifying:
 			err = r.verify(ctx, it)
+		case item.StateReviewing:
+			err = r.review(ctx, it)
 		default:
 			err = fmt.Errorf("unknown state %q", it.State)
 		}
@@ -162,11 +193,23 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 		return errors.New("a revision needs a reason: it is what the agent is told")
 	}
 	d := item.Decision{Checkpoint: checkpoint, Round: it.Round(), Decision: decision, Reason: strings.TrimSpace(reason)}
+	if checkpoint == "spec" {
+		// A human has looked: legion's own spec retries start over.
+		it.SpecAttempts = 0
+	}
 	switch decision {
 	case Approve:
 		if checkpoint == "spec" {
 			it.State = item.StateBuilding
-		} else if err := r.accept(it); err != nil {
+			break
+		}
+		if ok, problems := r.Readiness(it); !ok {
+			if d.Reason == "" {
+				return fmt.Errorf("the work has not passed (%s); accepting it anyway needs a reason", strings.Join(problems, "; "))
+			}
+			d.Override = true
+		}
+		if err := r.accept(it, d); err != nil {
 			return err
 		}
 	case Revise:
@@ -192,10 +235,12 @@ func (r *Runner) retry(it *item.Item, reason string) error {
 	switch {
 	case !exists(filepath.Join(it.SpecDir(), "SPEC.md")):
 		it.State = item.StateNew
-	case it.Round() == 0 || len(it.Checks) <= it.Round():
+	case it.Round() == 0:
 		it.State = item.StateBuilding
-	default:
+	case ReadVerdict(it, it.Round()) == nil:
 		it.State = item.StateVerifying
+	default:
+		it.State = item.StateReviewing
 	}
 	it.Error = ""
 	if reason = strings.TrimSpace(reason); reason != "" {
@@ -246,11 +291,26 @@ The scout's brief (also in brief.md):
 	if err != nil {
 		return err
 	}
-	if !exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
-		return errors.New("the spec agent finished without writing SPEC.md")
-	}
 	_ = os.WriteFile(filepath.Join(it.SpecDir(), "summary.md"), []byte(res.Text), 0o644)
 	it.Feedback = ""
+	it.SpecAttempts++
+
+	// Nobody should review checks that cannot work. Send them back while
+	// attempts remain; after that, show the human what is still wrong.
+	problems, err := r.validateSpec(ctx, it, n)
+	if err != nil {
+		return err
+	}
+	it.SpecProblem = ""
+	if problems != "" {
+		if it.SpecAttempts < r.Cfg.MaxSpecAttempts {
+			r.log(it, "spec sent back: its checks are invalid")
+			it.Feedback = "Before showing your spec to the human, legion checked it and found problems. Fix them:\n\n" + problems
+			return it.Save() // still new: the next step re-runs the spec agent
+		}
+		it.SpecProblem = problems
+		r.log(it, "spec still invalid after retries; showing it anyway")
+	}
 
 	// Baseline: the new tests should fail today, the old ones pass.
 	if err := r.runChecks(ctx, it, "baseline"); err != nil {
@@ -259,6 +319,40 @@ The scout's brief (also in brief.md):
 	it.State = item.StateSpecReview
 	r.log(it, "spec ready for review")
 	return it.Save()
+}
+
+// validateSpec returns what is wrong with the spec's files, or "".
+func (r *Runner) validateSpec(ctx context.Context, it *item.Item, n int) (string, error) {
+	var p []string
+	if !exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
+		p = append(p, "- There is no SPEC.md.")
+	}
+	if !exists(filepath.Join(it.ChecksDir(), "check.sh")) {
+		p = append(p, "- There is no checks/check.sh.")
+	}
+	files := checks.Files(it.ChecksDir())
+	for _, f := range files {
+		if _, err := git(it.Repo, "cat-file", "-e", it.Base+":"+filepath.ToSlash(f)); err == nil {
+			p = append(p, fmt.Sprintf("- checks/files/%s would replace an existing file in the repository. Test files must be new files.", f))
+		}
+		if strings.Contains(strings.ToLower(f), "legion") {
+			p = append(p, fmt.Sprintf("- checks/files/%s is named after the factory. Name test files after what they test, as the project names its tests.", f))
+		}
+	}
+	if syn := r.Cfg.Repo(it.Repo).Syntax; syn != "" && len(files) > 0 {
+		if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
+			return "", err
+		}
+		f := strings.Fields(syn)
+		c, err := r.runCommand(ctx, it, "syntax", fmt.Sprintf("spec-%d", n), f[0], append(f[1:], files...)...)
+		if err != nil {
+			return "", err
+		}
+		if !c.Passed {
+			p = append(p, fmt.Sprintf("- The test files do not parse (`%s`):\n\n```\n%s\n```", syn, tail(it.Path(c.Output), 40)))
+		}
+	}
+	return strings.Join(p, "\n"), nil
 }
 
 // scout briefs the spec agent, once per item: revisions reuse the brief.
@@ -314,15 +408,18 @@ A scout's notes on the relevant code are in %s.`,
 		prompt += "\n\n" + it.Feedback
 	}
 	r.log(it, fmt.Sprintf("builder round %d started (%s)", round, model))
-	if _, err := r.runAgent(ctx, it, agentrun.Spec{
+	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
 		Cwd:      it.Worktree(),
-		Readable: []string{it.SpecDir(), r.gitDir(it)},
+		Readable: append([]string{it.SpecDir(), r.gitDir(it)}, r.linkTargets(it)...),
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d.md", round)),
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	// Its report stays in logs/, which the verifier and reviewer never see.
+	_ = os.WriteFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", round)), []byte(res.Text), 0o644)
 	it.Feedback = ""
 	it.State = item.StateVerifying
 	return it.Save()
@@ -338,6 +435,11 @@ type Verdict struct {
 		File      string `json:"file"`
 		Detail    string `json:"detail"`
 	} `json:"findings"`
+	// ChecksDefective is the verifier saying the acceptance checks
+	// themselves are broken, so the spec, not the build, must change.
+	ChecksDefective bool `json:"checksDefective,omitempty"`
+	// Questions are the final reviewer's, for the human.
+	Questions []string `json:"questions,omitempty"`
 }
 
 func (r *Runner) verify(ctx context.Context, it *item.Item) error {
@@ -346,7 +448,11 @@ func (r *Runner) verify(ctx context.Context, it *item.Item) error {
 	if err := r.runChecks(ctx, it, label); err != nil {
 		return err
 	}
-	chk := it.Checks[len(it.Checks)-1]
+	chk := *it.Latest("")
+	gate, err := r.runGate(ctx, it, label)
+	if err != nil {
+		return err
+	}
 
 	diff, err := r.diff(it)
 	if err != nil {
@@ -361,14 +467,13 @@ func (r *Runner) verify(ctx context.Context, it *item.Item) error {
 	if err != nil {
 		return err
 	}
-	status := "PASSED"
-	if !chk.Passed {
-		status = fmt.Sprintf("FAILED (exit %d)", chk.ExitCode)
-	}
 	prompt := fmt.Sprintf(`Spec: %s
 Diff against the base commit: %s
 Acceptance checks %s; output: %s`,
-		filepath.Join(it.SpecDir(), "SPEC.md"), diffPath, status, it.Path(chk.Output))
+		filepath.Join(it.SpecDir(), "SPEC.md"), diffPath, status(&chk), it.Path(chk.Output))
+	if gate != nil {
+		prompt += fmt.Sprintf("\nThe repository's own quality gate (%s) %s; output: %s", r.Cfg.Repo(it.Repo).Gate, status(gate), it.Path(gate.Output))
+	}
 	if len(chk.Tampered) > 0 {
 		prompt += "\n\nThe builder changed or deleted these check files (legion restored them): " + strings.Join(chk.Tampered, ", ")
 	}
@@ -376,23 +481,35 @@ Acceptance checks %s; output: %s`,
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
 		Cwd:      it.Worktree(),
-		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)},
+		Readable: append([]string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)}, r.linkTargets(it)...),
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("verifier-%d.md", round)),
 	})
 	if err != nil {
 		return err
 	}
-	v, perr := parseVerdict(res.Text)
-	if perr != nil {
-		v = Verdict{Verdict: "fail", Summary: "The verifier's reply had no readable verdict: " + perr.Error()}
-	}
-	b, _ := json.MarshalIndent(v, "", "  ")
-	_ = os.WriteFile(filepath.Join(it.ReviewDir(), fmt.Sprintf("verdict-%d.json", round)), b, 0o644)
+	v := saveVerdict(it, "verdict", round, res.Text, "verifier")
 
-	pass := chk.Passed && len(chk.Tampered) == 0 && v.Verdict == "pass"
-	r.log(it, fmt.Sprintf("round %d: checks %s, verifier %s", round, map[bool]string{true: "pass", false: "fail"}[chk.Passed], v.Verdict))
-	if pass || round >= r.Cfg.MaxBuildRounds {
+	gatePass := gate == nil || gate.Passed
+	r.log(it, fmt.Sprintf("round %d: checks %s, gate %s, verifier %s", round, passFail(chk.Passed), map[bool]string{true: passFail(gatePass), false: "none"}[gate != nil], v.Verdict))
+
+	// Broken checks are the spec's to fix; more builder rounds cannot help.
+	if v.ChecksDefective {
+		if it.SpecAttempts < r.Cfg.MaxSpecAttempts {
+			r.log(it, "the verifier found the checks defective; back to the spec agent")
+			it.Feedback = fmt.Sprintf("While verifying build round %d, the verifier found your acceptance checks themselves defective. Fix the checks (and the spec, if it is wrong); the builder's work so far stays in the worktree.\n\nVerifier: %s\n%s", round, v.Summary, findings(v))
+			it.State = item.StateNew
+			return it.Save()
+		}
+		r.log(it, "the verifier found the checks defective, and spec retries are used up")
+	}
+
+	pass := chk.Passed && len(chk.Tampered) == 0 && gatePass && v.Verdict == "pass"
+	switch {
+	case pass && r.Cfg.FinalReview:
+		it.State = item.StateReviewing
+		return it.Save()
+	case pass, round >= r.Cfg.MaxBuildRounds, v.ChecksDefective:
 		it.State = item.StateResultReview
 		r.log(it, "result ready for review")
 		return it.Save()
@@ -400,32 +517,131 @@ Acceptance checks %s; output: %s`,
 	// Another round, automatically: the human is asked only once the work
 	// passes or the rounds run out.
 	var fb strings.Builder
-	fmt.Fprintf(&fb, "The previous round did not pass verification.\n\nAcceptance checks: %s (output: %s)\n", status, it.Path(chk.Output))
+	fmt.Fprintf(&fb, "The previous round did not pass verification.\n\nAcceptance checks: %s (output: %s)\n", status(&chk), it.Path(chk.Output))
+	if gate != nil {
+		fmt.Fprintf(&fb, "Quality gate (%s): %s (output: %s)\n", r.Cfg.Repo(it.Repo).Gate, status(gate), it.Path(gate.Output))
+	}
 	if len(chk.Tampered) > 0 {
 		fmt.Fprintf(&fb, "You changed check files, which is not allowed: %s\n", strings.Join(chk.Tampered, ", "))
 	}
-	fmt.Fprintf(&fb, "\nVerifier: %s\n", v.Summary)
-	for _, f := range v.Findings {
-		fmt.Fprintf(&fb, "- [%s] %s %s: %s\n", f.Severity, f.Criterion, f.File, f.Detail)
-	}
+	fmt.Fprintf(&fb, "\nVerifier: %s\n%s", v.Summary, findings(v))
 	it.Feedback = fb.String()
 	it.State = item.StateBuilding
 	return it.Save()
 }
 
-func (r *Runner) accept(it *item.Item) error {
-	if err := checkGitLink(it); err != nil {
+// review is the strong model's final pass, once everything else passed: it
+// judges the work against the original request, not just the spec.
+func (r *Runner) review(ctx context.Context, it *item.Item) error {
+	round := it.Round()
+	a, model, err := r.agent("reviewer")
+	if err != nil {
 		return err
 	}
-	if _, err := git(it.Worktree(), "add", "-A"); err != nil {
+	spec, _ := os.ReadFile(filepath.Join(it.SpecDir(), "SPEC.md"))
+	diffPath := filepath.Join(it.ReviewDir(), fmt.Sprintf("diff-%d.patch", round))
+	diff, _ := os.ReadFile(diffPath)
+	diffText := string(diff)
+	const maxInline = 60_000
+	if len(diffText) > maxInline {
+		diffText = diffText[:maxInline] + fmt.Sprintf("\n[… cut at %d bytes; the whole diff is at %s]\n", maxInline, diffPath)
+	}
+	var verifier string
+	if v := ReadVerdict(it, round); v != nil {
+		verifier = v.Summary
+	}
+	prompt := fmt.Sprintf("The human's original request:\n\n%s\n\n---\n\nThe approved spec:\n\n%s\n\n---\n\nThe acceptance checks and the repository's quality gate pass. The verifier said: %s\n\nThe diff against the base commit:\n\n```diff\n%s\n```",
+		it.Request, spec, verifier, diffText)
+	r.log(it, fmt.Sprintf("final review of round %d started (%s)", round, model))
+	res, err := r.runAgent(ctx, it, agentrun.Spec{
+		Agent: a, Model: model, Round: round,
+		Cwd:      it.Worktree(),
+		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)},
+		Prompt:   prompt,
+		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("reviewer-%d.md", round)),
+	})
+	if err != nil {
 		return err
 	}
-	msg := firstLine(it.Request) + "\n\nlegion item " + it.ID
+	v := saveVerdict(it, "review", round, res.Text, "reviewer")
+	r.log(it, fmt.Sprintf("final review of round %d: %s", round, v.Verdict))
+	if v.Verdict == "pass" || round >= r.Cfg.MaxBuildRounds {
+		it.State = item.StateResultReview
+		r.log(it, "result ready for review")
+		return it.Save()
+	}
+	it.Feedback = fmt.Sprintf("The work passed its checks, but the final reviewer, who compared it with the human's original request, did not accept it.\n\nReviewer: %s\n%s", v.Summary, findings(v))
+	it.State = item.StateBuilding
+	return it.Save()
+}
+
+// Readiness reports whether the latest round passed everything legion
+// checks, and if not, what did not.
+func (r *Runner) Readiness(it *item.Item) (ok bool, problems []string) {
+	round := it.Round()
+	if c := it.Latest(""); c == nil || !c.Passed {
+		problems = append(problems, "acceptance checks fail")
+	} else if len(c.Tampered) > 0 {
+		problems = append(problems, "the builder changed check files")
+	}
+	if r.Cfg.Repo(it.Repo).Gate != "" {
+		if g := it.Latest("gate"); g == nil || !g.Passed {
+			problems = append(problems, "the quality gate fails")
+		}
+	}
+	if v := ReadVerdict(it, round); v == nil || v.Verdict != "pass" {
+		problems = append(problems, "the verifier did not pass it")
+	}
+	if r.Cfg.FinalReview {
+		if v := ReadReview(it, round); v == nil {
+			problems = append(problems, "no final review")
+		} else if v.Verdict != "pass" {
+			problems = append(problems, "the final reviewer did not pass it")
+		}
+	}
+	return len(problems) == 0, problems
+}
+
+func (r *Runner) accept(it *item.Item, d item.Decision) error {
+	if err := r.stage(it); err != nil {
+		return err
+	}
+	msg := r.commitMessage(it, d)
 	if out, err := git(it.Worktree(), "commit", "-q", "--allow-empty", "-m", msg); err != nil {
 		return fmt.Errorf("commit: %v: %s", err, out)
 	}
 	it.State = item.StateAccepted
 	return nil
+}
+
+var commitLine = regexp.MustCompile(`(?m)^\s*\**Commit:?\**:?\s*(.+?)\s*$`)
+
+// commitMessage takes its subject from the builder's report ("Commit: …"),
+// else the spec's goal, and its body from the goal.
+func (r *Runner) commitMessage(it *item.Item, d item.Decision) string {
+	goal := specGoal(filepath.Join(it.SpecDir(), "SPEC.md"))
+	var subject string
+	if b, err := os.ReadFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", it.Round()))); err == nil {
+		if m := commitLine.FindAllStringSubmatch(string(b), -1); len(m) > 0 {
+			subject = strings.Trim(m[len(m)-1][1], "`*\"' ")
+		}
+	}
+	if subject == "" {
+		subject, _, _ = strings.Cut(goal, ". ")
+	}
+	if subject == "" {
+		subject = it.Request
+	}
+	var b strings.Builder
+	b.WriteString(clip(strings.TrimSuffix(strings.TrimSpace(subject), "."), 72))
+	if goal != "" {
+		b.WriteString("\n\n" + wrap(goal, 72))
+	}
+	if d.Override {
+		b.WriteString("\n\n" + wrap("Accepted although it had not passed everything: "+d.Reason, 72))
+	}
+	b.WriteString("\n\nlegion item " + it.ID)
+	return b.String()
 }
 
 // --- helpers --------------------------------------------------------------
@@ -441,6 +657,9 @@ func (r *Runner) agent(name string) (registry.Agent, string, error) {
 
 func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (agentrun.Result, error) {
 	s.Progress = lineWriter(func(line string) { r.log(it, line) })
+	s.OnUpdate = func(run item.Run) { r.setCurrent(it, run) }
+	s.Provider, s.Home = r.provider, r.malachiHome
+	defer r.clearCurrent(it)
 	s.Price = func(u agent.Usage) (float64, bool) {
 		if c, ok := r.Cfg.Cost(s.Model, u); ok {
 			return c, true
@@ -466,9 +685,15 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 
 func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) error {
 	r.log(it, "running checks ("+label+")")
-	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), []string{r.gitDir(it)}, time.Duration(r.Cfg.CheckTimeoutSeconds)*time.Second)
+	r.setCurrent(it, item.Run{Agent: "checks", Round: it.Round(), Started: time.Now()})
+	defer r.clearCurrent(it)
+	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout())
 	if err != nil {
 		return fmt.Errorf("checks: %w", err)
+	}
+	if label == "baseline" {
+		// Before any build the test files are simply not there yet.
+		res.Tampered = nil
 	}
 	out := filepath.Join("review", "checks-"+label+".txt")
 	if err := os.WriteFile(it.Path(out), res.Output, 0o644); err != nil {
@@ -477,6 +702,65 @@ func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) err
 	it.Checks = append(it.Checks, item.Checks{Label: label, At: time.Now(), ExitCode: res.ExitCode, Passed: res.Passed(), Output: out, Tampered: res.Tampered})
 	r.log(it, fmt.Sprintf("checks (%s): exit %d", label, res.ExitCode))
 	return it.Save()
+}
+
+// runGate runs the repository's quality gate, if it has one.
+func (r *Runner) runGate(ctx context.Context, it *item.Item, label string) (*item.Checks, error) {
+	gate := r.Cfg.Repo(it.Repo).Gate
+	if gate == "" {
+		return nil, nil
+	}
+	return r.runCommand(ctx, it, "gate", label, "bash", "-c", gate)
+}
+
+// runCommand runs a command of legion's own in the worktree, sandboxed, and
+// records it.
+func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, name string, args ...string) (*item.Checks, error) {
+	r.log(it, fmt.Sprintf("running %s (%s)", kind, label))
+	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round(), Started: time.Now()})
+	defer r.clearCurrent(it)
+	code, output, err := checks.Exec(ctx, it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout(), name, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
+	}
+	out := filepath.Join("review", kind+"-"+label+".txt")
+	if err := os.WriteFile(it.Path(out), output, 0o644); err != nil {
+		return nil, err
+	}
+	it.Checks = append(it.Checks, item.Checks{Kind: kind, Label: label, At: time.Now(), ExitCode: code, Passed: code == 0, Output: out})
+	r.log(it, fmt.Sprintf("%s (%s): exit %d", kind, label, code))
+	return &it.Checks[len(it.Checks)-1], it.Save()
+}
+
+func (r *Runner) timeout() time.Duration {
+	return time.Duration(r.Cfg.CheckTimeoutSeconds) * time.Second
+}
+
+// linkTargets are the main checkout's directories linked into worktrees.
+func (r *Runner) linkTargets(it *item.Item) []string {
+	var out []string
+	for _, l := range r.Cfg.Repo(it.Repo).Links {
+		if p := filepath.Join(it.Repo, l); exists(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// stage adds the worktree's changes to the index, never the linked
+// directories.
+func (r *Runner) stage(it *item.Item) error {
+	if err := checkGitLink(it); err != nil {
+		return err
+	}
+	args := []string{"add", "-A", "--", "."}
+	for _, l := range r.Cfg.Repo(it.Repo).Links {
+		args = append(args, ":(exclude)"+filepath.ToSlash(l))
+	}
+	if out, err := git(it.Worktree(), args...); err != nil {
+		return fmt.Errorf("git add: %v: %s", err, out)
+	}
+	return nil
 }
 
 func (r *Runner) ensureWorktree(it *item.Item) error {
@@ -492,6 +776,18 @@ func (r *Runner) ensureWorktree(it *item.Item) error {
 		return fmt.Errorf("worktree: %v: %s", err, out)
 	}
 	r.log(it, "worktree "+it.Branch+" at "+short(it.Base))
+	for _, l := range r.Cfg.Repo(it.Repo).Links {
+		src, dst := filepath.Join(it.Repo, l), filepath.Join(it.Worktree(), l)
+		if !exists(src) || exists(dst) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := os.Symlink(src, dst); err != nil {
+			return err
+		}
+	}
 	return it.Save()
 }
 
@@ -512,10 +808,7 @@ func checkGitLink(it *item.Item) error {
 
 // diff is the worktree's changes since the base, new files included.
 func (r *Runner) diff(it *item.Item) ([]byte, error) {
-	if err := checkGitLink(it); err != nil {
-		return nil, err
-	}
-	if _, err := git(it.Worktree(), "add", "-A"); err != nil {
+	if err := r.stage(it); err != nil {
 		return nil, err
 	}
 	out, err := git(it.Worktree(), "diff", "--cached", it.Base)
@@ -591,12 +884,101 @@ func short(sha string) string {
 	return sha
 }
 
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	if r := []rune(s); len(r) > 72 {
-		s = string(r[:71]) + "…"
+// clip shortens s to n runes at a word boundary.
+func clip(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n])
+		if i := strings.LastIndex(s, " "); i > n/2 {
+			s = s[:i]
+		}
 	}
 	return s
+}
+
+// wrap fills s into lines of at most n columns.
+func wrap(s string, n int) string {
+	var b strings.Builder
+	col := 0
+	for _, w := range strings.Fields(s) {
+		if col > 0 && col+1+len([]rune(w)) > n {
+			b.WriteByte('\n')
+			col = 0
+		} else if col > 0 {
+			b.WriteByte(' ')
+			col++
+		}
+		b.WriteString(w)
+		col += len([]rune(w))
+	}
+	return b.String()
+}
+
+// specGoal is the text of SPEC.md's Goal section, on one line.
+func specGoal(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var goal []string
+	in := false
+	for _, l := range strings.Split(string(b), "\n") {
+		t := strings.TrimSpace(l)
+		h := strings.ToLower(strings.Trim(t, "#*: "))
+		switch {
+		case strings.HasPrefix(t, "#") && h == "goal":
+			in = true
+		case strings.HasPrefix(t, "#") && in:
+			return strings.Join(goal, " ")
+		case strings.HasPrefix(strings.ToLower(t), "**goal**"):
+			in = true
+			goal = append(goal, strings.TrimSpace(strings.TrimLeft(t[len("**goal**"):], ": ")))
+		case in && t != "":
+			goal = append(goal, t)
+		}
+	}
+	return strings.TrimSpace(strings.Join(goal, " "))
+}
+
+func status(c *item.Checks) string {
+	if c.Passed {
+		return "PASSED"
+	}
+	return fmt.Sprintf("FAILED (exit %d)", c.ExitCode)
+}
+
+func passFail(ok bool) string { return map[bool]string{true: "pass", false: "fail"}[ok] }
+
+func tail(path string, n int) string {
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func findings(v Verdict) string {
+	var b strings.Builder
+	for _, f := range v.Findings {
+		fmt.Fprintf(&b, "- [%s] %s %s: %s\n", f.Severity, f.Criterion, f.File, f.Detail)
+	}
+	for _, q := range v.Questions {
+		fmt.Fprintf(&b, "- question: %s\n", q)
+	}
+	return b.String()
+}
+
+// saveVerdict parses an agent's verdict and saves it as <name>-<round>.json.
+// An unreadable reply counts as a fail.
+func saveVerdict(it *item.Item, name string, round int, text, who string) Verdict {
+	v, err := parseVerdict(text)
+	if err != nil {
+		v = Verdict{Verdict: "fail", Summary: "The " + who + "'s reply had no readable verdict: " + err.Error()}
+	}
+	b, _ := json.MarshalIndent(v, "", "  ")
+	_ = os.WriteFile(filepath.Join(it.ReviewDir(), fmt.Sprintf("%s-%d.json", name, round)), b, 0o644)
+	return v
 }
 
 type lineWriter func(string)
@@ -608,9 +990,14 @@ func (w lineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ReadVerdict returns the verdict saved for round, or nil.
-func ReadVerdict(it *item.Item, round int) *Verdict {
-	b, err := os.ReadFile(filepath.Join(it.ReviewDir(), fmt.Sprintf("verdict-%d.json", round)))
+// ReadVerdict returns the verifier's verdict for round, or nil.
+func ReadVerdict(it *item.Item, round int) *Verdict { return readVerdict(it, "verdict", round) }
+
+// ReadReview returns the final reviewer's verdict for round, or nil.
+func ReadReview(it *item.Item, round int) *Verdict { return readVerdict(it, "review", round) }
+
+func readVerdict(it *item.Item, name string, round int) *Verdict {
+	b, err := os.ReadFile(filepath.Join(it.ReviewDir(), fmt.Sprintf("%s-%d.json", name, round)))
 	if err != nil {
 		return nil
 	}

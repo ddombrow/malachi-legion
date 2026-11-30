@@ -49,7 +49,7 @@ func TestPagesRender(t *testing.T) {
 	}
 	it.Checks = []item.Checks{{Label: "baseline", Output: "review/checks-baseline.txt"}, {Label: "round-1", Passed: true, Output: "review/checks-round-1.txt", Tampered: []string{"a_test.go"}}}
 	it.Decisions = []item.Decision{{Checkpoint: "spec", Decision: "approve", At: time.Now()}}
-	for _, st := range []item.State{item.StateNew, item.StateSpecReview, item.StateBuilding, item.StateResultReview, item.StateFailed, item.StateAccepted} {
+	for _, st := range []item.State{item.StateNew, item.StateSpecReview, item.StateBuilding, item.StateReviewing, item.StateResultReview, item.StateFailed, item.StateAccepted} {
 		it.State = st
 		if err := it.Save(); err != nil {
 			t.Fatal(err)

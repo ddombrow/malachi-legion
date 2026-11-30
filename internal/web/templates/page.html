@@ -46,10 +46,10 @@
   </li>{{else}}<li class="none">No items yet.</li>{{end}}
 </ul>{{end}}
 
-{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{else if eq $s "failed"}}Failed.{{end}}{{end}}
+{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{else if eq $s "failed"}}Failed.{{end}}{{end}}
 
 {{define "checks"}}{{if .}}<details class="checks {{if .Passed}}pass{{else}}fail{{end}}">
-  <summary>checks <b>{{.Label}}</b>: {{if .Passed}}pass{{else}}fail (exit {{.ExitCode}}){{end}}{{if .Tampered}} · <span class="warn">builder changed {{len .Tampered}} check file(s)</span>{{end}}</summary>
+  <summary>{{if .Kind}}{{.Kind}}{{else}}checks{{end}} <b>{{.Label}}</b>: {{if .Passed}}pass{{else}}fail (exit {{.ExitCode}}){{end}}{{if .Tampered}} · <span class="warn">builder changed {{len .Tampered}} check file(s)</span>{{end}}</summary>
   <pre>{{.Tail}}</pre>
 </details>{{end}}{{end}}
 
@@ -78,10 +78,14 @@
       </div>
     {{else}}
       <h2>{{if eq (printf "%s" $it.State) "spec_review"}}Approve the spec?{{else}}Accept the work?{{end}}</h2>
+      {{if and (eq (printf "%s" $it.State) "spec_review") $it.SpecProblem}}<div class="problem"><b>legion still finds the checks invalid</b> after {{$it.SpecAttempts}} attempts. Building against them will fail; revise unless you know better.<pre>{{$it.SpecProblem}}</pre></div>{{end}}
+      {{if and (eq (printf "%s" $it.State) "result_review") (not .Ready)}}<div class="problem"><b>This has not passed:</b> {{range $i, $p := .Problems}}{{if $i}}; {{end}}{{$p}}{{end}}. Accepting anyway needs a reason, which goes into the commit message.</div>{{end}}
+      {{if and (eq (printf "%s" $it.State) "result_review") .Review .Review.Questions}}<div class="questions"><b>The final reviewer asks you:</b><ul>{{range .Review.Questions}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
       <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks. Revise sends your note back to the spec agent.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>
       <textarea data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
       <div class="actions">
-        <button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
+        {{if or (eq (printf "%s" $it.State) "spec_review") .Ready}}<button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
+        {{else}}<button class="warnbtn" data-on:click="@post('/items/{{$it.ID}}/decide/approve')" data-attr:disabled="!$reason.trim()" title="Give a reason first">Accept anyway</button>{{end}}
         <button data-on:click="@post('/items/{{$it.ID}}/decide/revise')" data-attr:disabled="!$reason.trim()">Revise</button>
         <button class="danger" data-on:click="@post('/items/{{$it.ID}}/decide/reject')">Reject</button>
       </div>
@@ -90,12 +94,20 @@
   {{end}}
 
   {{if .Verdict}}<section class="verdict v-{{.Verdict.Verdict}}">
-    <h2>Verifier: {{.Verdict.Verdict}}</h2>
+    <h2>Verifier: {{.Verdict.Verdict}}{{if .Verdict.ChecksDefective}} · checks defective{{end}}</h2>
     <p>{{.Verdict.Summary}}</p>
     {{if .Verdict.Findings}}<ul>{{range .Verdict.Findings}}<li><span class="sev sev-{{.Severity}}">{{.Severity}}</span> {{if .Criterion}}<b>#{{.Criterion}}</b> {{end}}{{if .File}}<code>{{.File}}</code> {{end}}{{.Detail}}</li>{{end}}</ul>{{end}}
   </section>{{end}}
 
+  {{if .Review}}<section class="verdict v-{{.Review.Verdict}}">
+    <h2>Final review: {{.Review.Verdict}}</h2>
+    <p>{{.Review.Summary}}</p>
+    {{if .Review.Findings}}<ul>{{range .Review.Findings}}<li><span class="sev sev-{{.Severity}}">{{.Severity}}</span> {{if .File}}<code>{{.File}}</code> {{end}}{{.Detail}}</li>{{end}}</ul>{{end}}
+  </section>{{end}}
+
   {{template "checks" .Latest}}
+  {{if .Gate}}{{template "checks" .Gate}}{{end}}
+  {{if and .Syntax (eq (printf "%s" $it.State) "spec_review" "new")}}{{template "checks" .Syntax}}{{end}}
   {{if and .Baseline (ne .Baseline.Label .Latest.Label)}}{{template "checks" .Baseline}}{{end}}
 
   {{if .Diff}}<details class="diff" {{if eq (printf "%s" $it.State) "result_review"}}open{{end}}>
@@ -114,7 +126,7 @@
     </p>
   </details>{{end}}
 
-  {{if $it.Runs}}<section class="runs">
+  {{if or $it.Runs .Current}}<section class="runs">
     <h2>Runs</h2>
     <table>
       <tr><th>agent</th><th>round</th><th>model</th><th>turns</th><th>tokens</th><th>cost</th><th>time</th><th>outcome</th></tr>
@@ -123,6 +135,12 @@
         <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{.Turns}}</td>
         <td>{{tokens .Usage.TotalTokens}}</td><td>{{if .CostKnown}}{{cost .Cost}}{{else}}<span class="meta" title="no price configured for this model">?</span>{{end}}</td>
         <td>{{dur .Started .Ended}}</td><td class="o-{{.Outcome}}">{{.Outcome}}</td>
+      </tr>{{end}}
+      {{with .Current}}<tr class="current">
+        <td><span class="running">{{.Agent}}</span></td>
+        <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{if .Model}}{{.Turns}}{{end}}</td>
+        <td>{{if .Model}}{{tokens .Usage.TotalTokens}}{{end}}</td><td>{{if .CostKnown}}{{cost .Cost}}{{end}}</td>
+        <td>{{dur .Started .Ended}}</td><td class="o-running">running</td>
       </tr>{{end}}
     </table>
   </section>{{end}}

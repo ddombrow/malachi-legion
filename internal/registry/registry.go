@@ -54,6 +54,16 @@ var builtin = []Agent{
 		Tools:    []string{"read", "grep", "glob", "bash", "edit", "write", "jobs"},
 	},
 	{
+		Name:     "reviewer",
+		Purpose:  "a final pass by the strong model: does work that passed everything meet the original request?",
+		Tier:     config.TierStrong,
+		Thinking: "medium",
+		MaxCost:  0.40,
+		// Read-only, and handed the request, spec and diff in its prompt, so
+		// it needs few turns.
+		Tools: []string{"read", "grep", "glob"},
+	},
+	{
 		Name:     "verifier",
 		Purpose:  "judges the builder's diff against the spec with fresh eyes",
 		Tier:     config.TierWork,

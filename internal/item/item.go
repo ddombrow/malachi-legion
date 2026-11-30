@@ -26,6 +26,7 @@ const (
 	StateSpecReview   State = "spec_review" // waiting on a human
 	StateBuilding     State = "building"
 	StateVerifying    State = "verifying"
+	StateReviewing    State = "reviewing"     // the strong-tier final review
 	StateResultReview State = "result_review" // waiting on a human
 	StateAccepted     State = "accepted"
 	StateRejected     State = "rejected"
@@ -48,6 +49,12 @@ type Item struct {
 	// Feedback is waiting for the next spec or builder run: a human's
 	// revision request or the verifier's findings.
 	Feedback string `json:"feedback,omitempty"`
+	// SpecAttempts counts spec runs since a human last decided on the spec;
+	// legion sends invalid specs back on its own only so many times.
+	SpecAttempts int `json:"specAttempts"`
+	// SpecProblem is what legion still found wrong with the spec's checks
+	// when it gave up sending them back; shown to the human reviewer.
+	SpecProblem string `json:"specProblem,omitempty"`
 
 	dir string
 }
@@ -72,9 +79,11 @@ type Run struct {
 	Error     string  `json:"error,omitempty"`
 }
 
-// Checks is one run of the item's acceptance checks, by legion itself.
+// Checks is one command legion ran itself, in the sandbox: the spec's
+// acceptance checks, the repository's gate, or the syntax check.
 type Checks struct {
-	Label    string    `json:"label"` // baseline, round-N
+	Kind     string    `json:"kind,omitempty"` // "" (acceptance checks), gate, syntax
+	Label    string    `json:"label"`          // baseline, round-N, spec-N
 	At       time.Time `json:"at"`
 	ExitCode int       `json:"exitCode"`
 	Passed   bool      `json:"passed"`
@@ -84,11 +93,13 @@ type Checks struct {
 
 // Decision is a human checkpoint outcome: the labels the system learns from.
 type Decision struct {
-	Checkpoint string    `json:"checkpoint"` // spec, result
-	Round      int       `json:"round"`
-	Decision   string    `json:"decision"` // approve, reject, revise, abandon
-	Reason     string    `json:"reason,omitempty"`
-	At         time.Time `json:"at"`
+	Checkpoint string `json:"checkpoint"` // spec, result
+	Round      int    `json:"round"`
+	Decision   string `json:"decision"` // approve, reject, revise, abandon
+	Reason     string `json:"reason,omitempty"`
+	// Override marks an approval of work that had not passed everything.
+	Override bool      `json:"override,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 func itemsDir(home string) string { return filepath.Join(home, "items") }
@@ -218,6 +229,17 @@ func (it *Item) Waiting() bool {
 // Done reports whether the item has finished, one way or another.
 func (it *Item) Done() bool {
 	return it.State == StateAccepted || it.State == StateRejected || it.State == StateFailed
+}
+
+// Latest returns the most recent run of the given kind ("" for acceptance
+// checks), or nil.
+func (it *Item) Latest(kind string) *Checks {
+	for i := len(it.Checks) - 1; i >= 0; i-- {
+		if it.Checks[i].Kind == kind {
+			return &it.Checks[i]
+		}
+	}
+	return nil
 }
 
 // Round is the number of builder runs so far.
