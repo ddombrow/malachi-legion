@@ -86,7 +86,9 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	defer sess.Close()
 	run.Session = sess.Path()
 	for _, dir := range s.Readable {
-		if _, err := sess.AddReadableRoot(dir); err != nil {
+		// "readable already" is success: the sandbox let the agent read it
+		// without being asked. (malachi has no sentinel error for it yet.)
+		if _, err := sess.AddReadableRoot(dir); err != nil && !strings.HasSuffix(err.Error(), "readable already") {
 			return fail(fmt.Errorf("allow reading %s: %w", dir, err))
 		}
 	}

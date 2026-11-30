@@ -31,6 +31,10 @@ func costly(_ context.Context, _ agent.Request, b *ai.Builder) {
 }
 
 func run(t *testing.T, maxCost float64, scripts ...fake.Script) (Result, error, *fake.Provider) {
+	return runReadable(t, maxCost, nil, scripts...)
+}
+
+func runReadable(t *testing.T, maxCost float64, readable []string, scripts ...fake.Script) (Result, error, *fake.Provider) {
 	t.Helper()
 	cfg := config.Default()
 	model := "opencode-go/test-model"
@@ -45,6 +49,7 @@ func run(t *testing.T, maxCost float64, scripts ...fake.Script) (Result, error, 
 	res, err := Run(context.Background(), Spec{
 		Agent: a, Model: model, Round: 1,
 		Cwd:      dir,
+		Readable: readable,
 		Prompt:   "go",
 		LogPath:  filepath.Join(dir, "log.md"),
 		Price:    func(u agent.Usage) (float64, bool) { return cfg.Cost(model, u) },
@@ -76,5 +81,13 @@ func TestUnderBudgetFinishes(t *testing.T) {
 	}
 	if res.Text != "the brief" || res.Run.Outcome != "ok" || res.Run.Cost != 4 || res.Run.Turns != 2 {
 		t.Fatalf("res = %q %+v", res.Text, res.Run)
+	}
+}
+
+// A readable root the sandbox already allows (here, one outside the home
+// directory, as the target repo's .git can be) is not an error.
+func TestReadableAlready(t *testing.T) {
+	if _, err, _ := runReadable(t, 0, []string{t.TempDir()}, fake.Text("ok")); err != nil {
+		t.Fatal(err)
 	}
 }
