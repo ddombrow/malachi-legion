@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "turso.tech/database/tursogo"
@@ -37,6 +38,7 @@ func Open(home string) (*Store, error) {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return nil, err
 	}
+	libraryCacheOnce.Do(libraryCache)
 	db, err := sql.Open("turso", Path(home)+"?_busy_timeout=5000")
 	if err != nil {
 		return nil, err
@@ -53,6 +55,29 @@ func Open(home string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
+
+var libraryCacheOnce sync.Once
+
+// libraryCache makes sure tursogo can read the cache it unpacks its native
+// library into. By default that is under the user's cache directory, which
+// malachi's sandbox hides: legion's own tests, run there by the gate or by
+// an agent building legion, would fail to load the library. Where that
+// directory cannot be read or made, the temp directory serves instead.
+// TURSO_GO_CACHE_DIR, when set, is left alone.
+func libraryCache() {
+	if os.Getenv("TURSO_GO_CACHE_DIR") != "" {
+		return
+	}
+	if d, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(d, "turso-go")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			if _, err := os.ReadDir(dir); err == nil {
+				return
+			}
+		}
+	}
+	os.Setenv("TURSO_GO_CACHE_DIR", os.TempDir())
+}
 
 func locked(err error) bool {
 	m := err.Error()

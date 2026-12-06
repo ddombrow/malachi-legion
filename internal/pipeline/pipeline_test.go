@@ -208,12 +208,17 @@ func openStore(t *testing.T, home string) *store.Store {
 	return st
 }
 
+// homeTemp is a legion home under the user's home, as ~/.legion is, so
+// the sandbox treats its worktrees as it treats real ones. Where the home
+// cannot be written, as inside a sandbox (legion's gate testing legion),
+// it is an ordinary temp dir; the tests that need the home's place need
+// the sandbox too, and skip there.
 func homeTemp(t *testing.T) string {
 	t.Helper()
 	home, _ := os.UserHomeDir()
 	lh, err := os.MkdirTemp(home, ".legion-test-")
 	if err != nil {
-		t.Fatal(err)
+		return t.TempDir()
 	}
 	t.Cleanup(func() { os.RemoveAll(lh) })
 	return lh
