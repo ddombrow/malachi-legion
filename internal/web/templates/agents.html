@@ -1,0 +1,158 @@
+{{define "agents"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{with .Scope.Project}}{{.Name}} · {{end}}Agents · legion</title>
+{{template "head-links"}}
+</head>
+<body{{if .Signals}} data-signals="{{.Signals}}"{{end}}>
+<main>
+<aside>{{template "sidebar" .Header}}</aside>
+<section class="main">
+<p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+<section class="agents-page">
+  {{$base := .Scope.Base}}{{$proj := .Scope.Project}}
+  {{with $proj}}<p class="crumbs"><a href="/projects/{{.ID}}">{{.Name}}</a> /</p>
+  <h1>Agents for {{.Name}}</h1>
+  <p class="sub">This project's runs use the <a href="/agents">global agent settings</a> except where set here, setting by setting: a global change still reaches whatever this project leaves alone.</p>
+  {{else}}<h1>Agents</h1>
+  <p class="sub">Each agent asks for a tier; config.json maps tiers to models. Changes apply from the next run, in items already under way too, and every run records the settings it ran with. Each project can override these on its own agents page.</p>{{end}}
+  {{if .Tiers}}<section class="tiers">
+    <h2 class="section">Tiers</h2>
+    <p class="hint">Which model serves each tier in this project. Empty follows config.json. Agents with a pinned model are not affected.</p>
+    <table class="tier-table">{{range .Tiers}}<tr>
+      <th>{{.Name}}</th>
+      <td><input data-bind:tier_{{.Name}} class="mono" list="tier-models" placeholder="{{.Global}}"></td>
+    </tr>{{end}}</table>
+    <datalist id="tier-models">{{range .Tiers}}<option value="{{.Global}}">{{end}}</datalist>
+    <div class="actions"><button class="primary" data-on:click="$error = ''; @post('/projects/{{$proj.ID}}/tiers')">Save tiers</button></div>
+  </section>{{end}}
+  <div class="cards">
+    {{range .Cards}}<article class="card{{if not .Priced}} unpriced{{end}}">
+      <a class="cover" href="{{$base}}/{{.Name}}" aria-label="Edit {{.Name}}"></a>
+      <header><h3>{{.Name}}</h3><span class="kind">{{.Kind}}</span>{{if .Customized}}<span class="badge" title="differs from {{if $proj}}the global setting{{else}}legion's default{{end}}: {{range $i, $c := .Customized}}{{if $i}}, {{end}}{{$c}}{{end}}">{{if $proj}}set here{{else}}customised{{end}}</span>{{end}}</header>
+      <p class="purpose">{{.Purpose}}</p>
+      <dl>
+        <dt>model</dt><dd class="mono">{{.Model}}{{if .Agent.Model}} <span class="meta">(pinned)</span>{{else}} <span class="meta">({{.Tier}} tier)</span>{{end}}</dd>
+        {{if eq .Kind "coding"}}<dt>thinking</dt><dd>{{.Thinking}}</dd>
+        <dt>tools</dt><dd class="mono">{{range $i, $t := .Tools}}{{if $i}}, {{end}}{{$t}}{{else}}none{{end}}</dd>
+        <dt>cost cap</dt><dd>{{cost .MaxCost}} per run{{if not .Priced}} <span class="warn" title="its provider reports no cost and config.json has no price for it">· no price for this model: not enforced</span>{{end}}</dd>
+        {{else if eq .Kind "classifier"}}<dt>asks</dt><dd class="mono">{{range $i, $q := .Questions}}{{if $i}}, {{end}}{{$q.Name}}{{end}}</dd>{{end}}
+        {{if .OverriddenBy}}<dt>projects</dt><dd class="meta">own settings in {{range $i, $p := .OverriddenBy}}{{if $i}}, {{end}}{{$p}}{{end}}</dd>{{end}}
+      </dl>
+    </article>{{end}}
+  </div>
+</section>
+</section>
+</main>
+</body>
+</html>{{end}}
+
+{{define "agent"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Card.Name}} · {{with .Scope.Project}}{{.Name}} · {{end}}agents · legion</title>
+{{template "head-links"}}
+</head>
+<body data-signals="{{.Signals}}">
+<main>
+<aside>{{template "sidebar" .Header}}</aside>
+<section class="main">
+<p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+<section class="wizard agent-form">
+  {{$d := .Card.Inherited}}{{$base := .Scope.Base}}{{$from := "Default"}}{{if .Scope.Project}}{{$from = "Global"}}{{end}}
+  <p class="crumbs">{{with .Scope.Project}}<a href="/projects/{{.ID}}">{{.Name}}</a> / {{end}}<a href="{{$base}}">Agents</a> /</p>
+  <h1>{{.Card.Name}} <span class="kind">{{.Card.Kind}}</span></h1>
+  <p class="sub">{{.Card.Purpose}}</p>
+  {{with .Scope.Project}}<p class="hint scope">Settings for {{.Name}}'s runs only. Whatever matches the global setting when you save stays inherited.</p>{{end}}
+
+  <label>Tier
+    <select data-bind:tier>{{range .Tiers}}<option value="{{.Name}}">{{.Name}} → {{.Model}}</option>{{end}}</select>
+    <small>{{$from}}: {{$d.Tier}}. Agents ask for a tier; {{if .Scope.Project}}the project's tier settings, then config.json, say{{else}}config.json says{{end}} which model serves it.</small>
+  </label>
+  <label>Pinned model
+    <input data-bind:model class="mono" list="models" placeholder="none: the tier's model">
+    <datalist id="models">{{range .Models}}<option value="{{.}}">{{end}}</datalist>
+    <small>Bypasses the tier, for example a verifier from a different model family than the builder. Leave empty to follow the tier.{{if .Scope.Project}} {{$from}}: {{or $d.Model "none"}}.{{end}}</small>
+  </label>
+  <p class="problem" style="display:none"
+     data-show="(m => m && !{{json .Gateways}}.includes(m.split('/')[0]) && !{{json .Listed}}.includes(m))($model.trim() || {{json .TierModels}}[$tier])">
+    <b>No price for this model.</b> Its provider does not report what replies cost, and config.json has no price for it, so the cost cap cannot be enforced. Add its price to config.json.
+  </p>
+  {{if eq .Card.Kind "coding"}}<label>Thinking
+    <select data-bind:thinking>{{range .Thinking}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+    <small>{{$from}}: {{$d.Thinking}}.</small>
+  </label>
+  <fieldset class="tools">
+    <legend>Tools</legend>
+    {{range .Tools}}<label class="tool{{if .Default}} default{{end}}"><input type="checkbox" data-bind:tool_{{.Name}}> {{.Name}}</label>{{end}}
+    <small>Underlined tools are the {{if .Scope.Project}}global{{else}}default{{end}} set: {{range $i, $t := $d.Tools}}{{if $i}}, {{end}}{{$t}}{{end}}. Every tool runs in malachi's sandbox with no network; what an agent may read is set by legion per run.</small>
+  </fieldset>
+  <label>Cost cap per run (USD)
+    <input type="number" step="0.05" min="0.05" max="100" data-bind:max-cost>
+    <small>{{$from}}: {{cost $d.MaxCost}}. A run is stopped once it has cost this much.</small>
+  </label>
+  <details class="role" {{if ne .Card.Role $d.Role}}open{{end}}>
+    <summary>Role prompt{{if ne .Card.Role $d.Role}} <span class="badge">customised</span>{{end}}</summary>
+    <textarea data-bind:role rows="16" class="mono"></textarea>
+    <small>Opens the agent's system prompt; malachi adds its tools and guidelines after it.</small>
+  </details>
+  {{else if eq .Card.Kind "classifier"}}
+  <h2 class="section">Questions</h2>
+  <p class="hint">A decision model answers typed questions about each work order with probabilities: no prompt, no prose. The names key the answers legion records.</p>
+  {{template "questions" .Questions}}
+  <section class="try">
+    <h2 class="section">Try it</h2>
+    <p class="hint">Asks the questions above, as they are on this page, about a sample work order. One real call to the model: a fraction of a cent.</p>
+    <textarea data-bind:sample rows="3" placeholder="Add a dark mode toggle to the settings page"></textarea>
+    <div class="actions"><button data-on:click="$error = ''; @post('{{$base}}/classifier/try')" data-attr:disabled="!$sample.trim()" data-indicator:trying>
+      <span data-show="!$trying">Ask</span><span data-show="$trying" style="display:none">Asking…</span></button></div>
+    <div id="try-result"></div>
+  </section>
+  {{else}}
+  <p class="hint">An embedder is only a model: legion sends it text and stores the vectors it returns, compared only with vectors from the same model. Changing the model starts a fresh set.</p>{{end}}
+  <div class="actions">
+    {{if .Card.Customized}}<button class="danger" data-on:click="@post('{{$base}}/{{.Card.Name}}/reset')">{{if .Scope.Project}}Use the global settings{{else}}Reset to default{{end}}</button>{{end}}
+    <button class="primary" data-on:click="$error = ''; @post('{{$base}}/{{.Card.Name}}')">Save</button>
+  </div>
+</section>
+</section>
+</main>
+</body>
+</html>{{end}}
+
+
+{{define "questions"}}<div id="questions" class="qlist">{{$base := .Base}}
+  {{range .Forms}}<fieldset class="question">
+    <div class="qhead">
+      <input data-bind:q{{.I}}_name class="mono qname" placeholder="name">
+      <select data-bind:q{{.I}}_type>
+        <option value="choice">choice: one of several options</option>
+        <option value="score">score: a level on a scale</option>
+        <option value="yesno">yes / no</option>
+      </select>
+      <button class="danger small" data-on:click="@post('{{$base}}/classifier/questions?op=remove&i={{.I}}')" title="Remove this question">Remove</button>
+    </div>
+    <label>Instructions <textarea data-bind:q{{.I}}_instructions rows="2" placeholder="What should the model judge?"></textarea></label>
+    <label data-show="$q{{.I}}_type == 'choice'">Options <small>one per line, as name: what it means</small>
+      <textarea data-bind:q{{.I}}_options rows="4" class="mono" placeholder="feature: new behaviour"></textarea></label>
+    <label data-show="$q{{.I}}_type == 'score'" style="display:none">Levels <small>one per line, lowest first</small>
+      <textarea data-bind:q{{.I}}_levels rows="4" class="mono" placeholder="trivial"></textarea></label>
+    <div class="yesno" data-show="$q{{.I}}_type == 'yesno'" style="display:none">
+      <label>Yes means <input data-bind:q{{.I}}_yes></label>
+      <label>No means <input data-bind:q{{.I}}_no></label>
+    </div>
+  </fieldset>{{end}}
+  <button class="small" data-on:click="@post('{{$base}}/classifier/questions?op=add')">+ Add question</button>
+</div>{{end}}
+
+{{define "try-result"}}<div id="try-result" class="try-result">
+  <p class="meta">{{.Model}} · {{.Tokens}} tokens · ${{printf "%.6f" .Cost}} · {{.Took}}</p>
+  {{range .Answers}}<div class="answer">
+    <p><b class="mono">{{.Name}}</b> → <b>{{.Top}}</b>{{if .Confidence}} <span class="meta">confidence {{printf "%.0f" (pct .Confidence)}}%</span>{{end}}</p>
+    {{range .Bars}}<div class="pbar"><span class="plabel">{{.Label}}</span><span class="ptrack"><span class="pfill" style="width: {{printf "%.1f" (pct .P)}}%"></span></span><span class="pval">{{printf "%.1f" (pct .P)}}%</span></div>{{end}}
+  </div>{{end}}
+</div>{{end}}

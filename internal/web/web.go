@@ -2,6 +2,9 @@
 // with Datastar. Each page holds one SSE stream; the server patches the item
 // list and the open item as the pipeline reports changes, and appends
 // activity lines as agents work. Buttons post decisions back.
+//
+// Every item belongs to a project; the page shows one project's items, or
+// all of them, and /projects/new is the wizard that adds a project.
 package web
 
 import (
@@ -9,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -28,7 +32,7 @@ import (
 
 	"github.com/ddombrow/malachi-legion/internal/item"
 	"github.com/ddombrow/malachi-legion/internal/pipeline"
-	"github.com/ddombrow/malachi-legion/internal/registry"
+	"github.com/ddombrow/malachi-legion/internal/project"
 )
 
 //go:embed static templates
@@ -36,8 +40,9 @@ var assets embed.FS
 
 type Server struct {
 	Runner      *pipeline.Runner
-	DefaultRepo string
 	MaxParallel int
+	// Token authorizes the CLI's API calls; empty turns the API off.
+	Token string
 
 	tmpl *template.Template
 	hub  hub
@@ -46,11 +51,11 @@ type Server struct {
 }
 
 // New wires the server into r's notifications.
-func New(ctx context.Context, r *pipeline.Runner, defaultRepo string, maxParallel int) *Server {
+func New(ctx context.Context, r *pipeline.Runner, maxParallel int) *Server {
 	if maxParallel < 1 {
 		maxParallel = 1
 	}
-	s := &Server{Runner: r, DefaultRepo: defaultRepo, MaxParallel: maxParallel, sem: make(chan struct{}, maxParallel), ctx: ctx}
+	s := &Server{Runner: r, MaxParallel: maxParallel, sem: make(chan struct{}, maxParallel), ctx: ctx}
 	s.hub.subs = map[chan pipeline.Event]bool{}
 	s.tmpl = template.Must(template.New("").Funcs(funcs).ParseFS(assets, "templates/*.html"))
 	prev := r.Notify
@@ -65,9 +70,9 @@ func New(ctx context.Context, r *pipeline.Runner, defaultRepo string, maxParalle
 
 // Resume advances every item that was mid-flight when legion last stopped.
 func (s *Server) Resume() {
-	ids, _ := item.List(s.Runner.Home)
+	ids, _ := item.List(s.Runner.Store)
 	for _, id := range ids {
-		if it, err := item.Load(s.Runner.Home, id); err == nil && !it.Waiting() && !it.Done() {
+		if it, err := item.Load(s.Runner.Store, id); err == nil && !it.Waiting() && !it.Done() {
 			s.advance(it)
 		}
 	}
@@ -84,6 +89,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /items", s.create)
 	mux.HandleFunc("POST /items/{id}/decide/{decision}", s.decide)
 	mux.HandleFunc("POST /items/{id}/run", s.run)
+	mux.HandleFunc("GET /projects/new", s.projectPage)
+	mux.HandleFunc("GET /projects/{pid}", s.projectPage)
+	mux.HandleFunc("POST /projects/inspect", s.inspect)
+	mux.HandleFunc("POST /projects", s.saveProject)
+	mux.HandleFunc("GET /agents", s.agentsPage)
+	mux.HandleFunc("GET /agents/{name}", s.agentPage)
+	mux.HandleFunc("POST /agents/{name}", s.saveAgent)
+	mux.HandleFunc("POST /agents/{name}/reset", s.resetAgent)
+	mux.HandleFunc("POST /agents/classifier/questions", s.editQuestions)
+	mux.HandleFunc("POST /agents/classifier/try", s.tryClassifier)
+	mux.HandleFunc("GET /projects/{pid}/agents", s.agentsPage)
+	mux.HandleFunc("GET /projects/{pid}/agents/{name}", s.agentPage)
+	mux.HandleFunc("POST /projects/{pid}/agents/{name}", s.saveAgent)
+	mux.HandleFunc("POST /projects/{pid}/agents/{name}/reset", s.resetAgent)
+	mux.HandleFunc("POST /projects/{pid}/agents/classifier/questions", s.editQuestions)
+	mux.HandleFunc("POST /projects/{pid}/agents/classifier/try", s.tryClassifier)
+	mux.HandleFunc("POST /projects/{pid}/tiers", s.saveTiers)
+	s.api(mux)
 	return sameOrigin(mux)
 }
 
@@ -91,7 +114,9 @@ func (s *Server) Handler() http.Handler {
 // Datastar sets a custom header, which a cross-site form cannot.
 func sameOrigin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Header.Get("Datastar-Request") != "true" {
+		// The API authenticates its callers with a token instead.
+		api := strings.HasPrefix(r.URL.Path, "/api/")
+		if !api && r.Method != http.MethodGet && r.Header.Get("Datastar-Request") != "true" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -102,20 +127,49 @@ func sameOrigin(h http.Handler) http.Handler {
 // --- pages ----------------------------------------------------------------
 
 type pageView struct {
-	ItemID      string
-	DefaultRepo string
-	List        listView
-	Detail      *detailView
-	Agents      []agentView
+	ItemID   string
+	Project  *project.Project // the project in view; nil for all of them
+	Projects []project.Project
+	List     listView
+	Detail   *detailView
+	Overview *overview // the project cards, on the page for all projects
 }
 
-type agentView struct {
-	registry.Agent
-	Model string // resolved; shadows Agent.Model, which may be empty
+// header is what every page's sidebar shows: the project in view and the
+// way to the others, and the active page ("agents"), if any.
+type header struct {
+	Project  *project.Project
+	Projects []project.Project
+	Page     string
 }
+
+// DefaultProject is the project the new-item form starts with.
+func (v pageView) DefaultProject() string {
+	if v.Project != nil {
+		return v.Project.ID
+	}
+	if len(v.Projects) > 0 {
+		return v.Projects[0].ID
+	}
+	return ""
+}
+
+func (v pageView) Header() header { return header{Project: v.Project, Projects: v.Projects} }
 
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
-	v := pageView{ItemID: r.PathValue("id"), DefaultRepo: s.DefaultRepo, List: s.list(r.PathValue("id"))}
+	ps, err := project.List(s.Runner.Store)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	v := pageView{ItemID: r.PathValue("id"), Projects: ps}
+	if len(ps) == 0 && v.ItemID == "" {
+		if ids, _ := item.List(s.Runner.Store); len(ids) == 0 {
+			http.Redirect(w, r, "/projects/new", http.StatusSeeOther)
+			return
+		}
+	}
+	pid := r.URL.Query().Get("project")
 	if v.ItemID != "" {
 		d, err := s.detail(v.ItemID)
 		if err != nil {
@@ -123,26 +177,52 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ItemID, v.Detail = d.Item.ID, d
+		if p := ownerOf(ps, d.Item); p != nil {
+			pid = p.ID
+		}
 	}
-	for _, a := range registry.All(s.Runner.Cfg) {
-		m, _ := registry.ResolveModel(s.Runner.Cfg, a)
-		v.Agents = append(v.Agents, agentView{a, m})
+	if pid != "" {
+		for i := range ps {
+			if ps[i].ID == pid {
+				v.Project = &ps[i]
+			}
+		}
+		if v.Project == nil {
+			http.Error(w, "no project "+pid, http.StatusNotFound)
+			return
+		}
+	}
+	v.List = s.list(v.ItemID, pid)
+	if v.Detail == nil && v.Project == nil {
+		v.Overview = s.overview()
 	}
 	s.render(w, "page", v)
 }
 
+func ownerOf(ps []project.Project, it *item.Item) *project.Project {
+	for i := range ps {
+		if ps[i].Owns(it.Project, it.Repo) {
+			return &ps[i]
+		}
+	}
+	return nil
+}
+
 // events is the page's live stream: the list always, the open item if any.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("item")
+	id, pid := r.URL.Query().Get("item"), r.URL.Query().Get("project")
 	ch := s.hub.subscribe()
 	defer s.hub.unsubscribe(ch)
 	sse := datastar.NewSSE(w, r)
 
 	patchAll := func() error {
-		if err := s.patch(sse, "items", s.list(id)); err != nil {
+		if err := s.patch(sse, "items", s.list(id, pid)); err != nil {
 			return err
 		}
 		if id == "" {
+			if pid == "" {
+				return s.patch(sse, "overview", s.overview())
+			}
 			return nil
 		}
 		d, err := s.detail(id)
@@ -204,7 +284,7 @@ func (s *Server) render(w http.ResponseWriter, name string, data any) {
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	var sig struct {
-		Repo    string `json:"repo"`
+		Project string `json:"project"`
 		Request string `json:"request"`
 	}
 	if err := datastar.ReadSignals(r, &sig); err != nil {
@@ -212,12 +292,16 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sse := datastar.NewSSE(w, r)
-	repo := expandHome(strings.TrimSpace(sig.Repo))
-	if strings.TrimSpace(sig.Request) == "" || repo == "" {
-		_ = sse.MarshalAndPatchSignals(map[string]any{"error": "a repository and a request are needed"})
+	if strings.TrimSpace(sig.Request) == "" || sig.Project == "" {
+		_ = sse.MarshalAndPatchSignals(map[string]any{"error": "a project and a request are needed"})
 		return
 	}
-	it, err := s.Runner.Create(repo, sig.Request)
+	p, err := project.Load(s.Runner.Store, sig.Project)
+	if err != nil {
+		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
+		return
+	}
+	it, err := s.Runner.Create(p.Repo, sig.Request)
 	if err != nil {
 		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
 		return
@@ -232,7 +316,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = datastar.ReadSignals(r, &sig)
 	sse := datastar.NewSSE(w, r)
-	it, err := item.Load(s.Runner.Home, r.PathValue("id"))
+	it, err := item.Load(s.Runner.Store, r.PathValue("id"))
 	if err == nil {
 		err = s.Runner.Decide(it, r.PathValue("decision"), sig.Reason)
 	}
@@ -246,7 +330,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	sse := datastar.NewSSE(w, r)
-	it, err := item.Load(s.Runner.Home, r.PathValue("id"))
+	it, err := item.Load(s.Runner.Store, r.PathValue("id"))
 	if err != nil {
 		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
 		return
@@ -274,7 +358,7 @@ func (s *Server) advance(it *item.Item) {
 
 // file serves a text file from an item's spec, review or logs directory.
 func (s *Server) file(w http.ResponseWriter, r *http.Request) {
-	it, err := item.Load(s.Runner.Home, r.PathValue("id"))
+	it, err := item.Load(s.Runner.Store, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -299,19 +383,106 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 
 type listView struct {
 	Active string
-	Items  []*item.Item
+	All    bool // items of every project, so each shows its project
+	Items  []listEntry
 }
 
-func (s *Server) list(active string) listView {
-	ids, _ := item.List(s.Runner.Home)
-	v := listView{Active: active}
+type listEntry struct {
+	*item.Item
+	ProjectName string
+}
+
+// list is the item list: pid's items, or every item when pid is "".
+func (s *Server) list(active, pid string) listView {
+	ids, _ := item.List(s.Runner.Store)
+	ps, _ := project.List(s.Runner.Store)
+	v := listView{Active: active, All: pid == ""}
 	for i := len(ids) - 1; i >= 0; i-- {
-		if it, err := item.Load(s.Runner.Home, ids[i]); err == nil {
-			v.Items = append(v.Items, it)
+		it, err := item.Load(s.Runner.Store, ids[i])
+		if err != nil {
+			continue
 		}
+		e := listEntry{Item: it, ProjectName: filepath.Base(it.Repo)}
+		p := ownerOf(ps, it)
+		if p != nil {
+			e.ProjectName = p.Name
+		}
+		if pid != "" && (p == nil || p.ID != pid) {
+			continue
+		}
+		v.Items = append(v.Items, e)
 	}
 	// Waiting on a human first: that is what the list is for.
 	sort.SliceStable(v.Items, func(i, j int) bool { return v.Items[i].Waiting() && !v.Items[j].Waiting() })
+	return v
+}
+
+// overview is a card per project: what is waiting on you there, what is
+// running, and how it has gone.
+type overview struct {
+	Cards   []projectCard
+	Orphans int // items whose repository has no project
+}
+
+type projectCard struct {
+	project.Project
+	Waiting  []*item.Item // on a human, newest first
+	Running  int
+	Accepted int
+	Stopped  int // rejected or failed
+	Total    int
+	Cost     float64
+	Last     time.Time // latest item change
+}
+
+func (s *Server) overview() *overview {
+	ps, _ := project.List(s.Runner.Store)
+	ids, _ := item.List(s.Runner.Store)
+	v := &overview{Cards: make([]projectCard, len(ps))}
+	for i := range ps {
+		v.Cards[i].Project = ps[i]
+	}
+	for i := len(ids) - 1; i >= 0; i-- {
+		it, err := item.Load(s.Runner.Store, ids[i])
+		if err != nil {
+			continue
+		}
+		var c *projectCard
+		for j := range v.Cards {
+			if v.Cards[j].Owns(it.Project, it.Repo) {
+				c = &v.Cards[j]
+				break
+			}
+		}
+		if c == nil {
+			v.Orphans++
+			continue
+		}
+		c.Total++
+		cost, _ := it.Cost()
+		c.Cost += cost
+		if it.Updated.After(c.Last) {
+			c.Last = it.Updated
+		}
+		switch {
+		case it.Waiting():
+			c.Waiting = append(c.Waiting, it)
+		case it.State == item.StateAccepted:
+			c.Accepted++
+		case it.Done():
+			c.Stopped++
+		default:
+			c.Running++
+		}
+	}
+	// Projects that need you first, then the most recently busy.
+	sort.SliceStable(v.Cards, func(i, j int) bool {
+		a, b := v.Cards[i], v.Cards[j]
+		if (len(a.Waiting) > 0) != (len(b.Waiting) > 0) {
+			return len(a.Waiting) > 0
+		}
+		return a.Last.After(b.Last)
+	})
 	return v
 }
 
@@ -344,7 +515,7 @@ type checkView struct {
 type diffLine struct{ Class, Text string }
 
 func (s *Server) detail(id string) (*detailView, error) {
-	it, err := item.Load(s.Runner.Home, id)
+	it, err := item.Load(s.Runner.Store, id)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +544,7 @@ func (s *Server) detail(id string) (*detailView, error) {
 			d.Latest = c
 		}
 	}
-	d.GateCmd = s.Runner.Cfg.Repo(it.Repo).Gate
+	d.GateCmd = s.Runner.Settings(it).Gate
 	if run, ok := s.Runner.Current(it.ID); ok {
 		d.Current = &run
 	}
@@ -451,14 +622,6 @@ func lastLines(path string, n int) []string {
 
 func tail(path string, n int) string { return strings.Join(lastLines(path, n), "\n") }
 
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, strings.TrimPrefix(p, "~"))
-	}
-	return p
-}
-
 var funcs = template.FuncMap{
 	"title": func(s string) string {
 		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
@@ -494,13 +657,33 @@ var funcs = template.FuncMap{
 		}
 		return fmt.Sprint(n)
 	},
+	"sub": func(a, b int) int { return a - b },
+	"pct": func(p float64) float64 { return p * 100 },
+	"costSource": func(r item.Run) string {
+		var s string
+		switch r.CostSource {
+		case "gateway":
+			s = "priced by the gateway"
+		case "prices":
+			s = "priced from config.json"
+		case "mixed":
+			s = "priced by the gateway and config.json"
+		}
+		if !r.CostKnown && r.Model != "" {
+			if s != "" {
+				s += "; "
+			}
+			s += "some replies had no price: at least this much"
+		}
+		return s
+	},
 	"cost": func(c float64) string { return fmt.Sprintf("$%.3f", c) },
 	"itemcost": func(it *item.Item) string {
 		c, complete := it.Cost()
 		if complete {
 			return fmt.Sprintf("$%.3f", c)
 		}
-		return fmt.Sprintf("≥ $%.3f (some models have no price)", c)
+		return fmt.Sprintf("≥ $%.3f (some replies had no price)", c)
 	},
 	"short": func(s string) string {
 		if len(s) > 10 {
@@ -517,6 +700,10 @@ var funcs = template.FuncMap{
 		return filepath.ToSlash(r)
 	},
 	"js": func(s string) template.JS { return template.JS(fmt.Sprintf("%q", s)) },
+	"json": func(v any) template.JS {
+		b, _ := json.Marshal(v)
+		return template.JS(b)
+	},
 }
 
 // --- hub ------------------------------------------------------------------

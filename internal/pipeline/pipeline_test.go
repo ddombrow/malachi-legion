@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,9 @@ import (
 
 	"github.com/ddombrow/malachi-legion/internal/config"
 	"github.com/ddombrow/malachi-legion/internal/item"
+	"github.com/ddombrow/malachi-legion/internal/project"
+	"github.com/ddombrow/malachi-legion/internal/registry"
+	"github.com/ddombrow/malachi-legion/internal/store"
 )
 
 func TestMain(m *testing.M) {
@@ -58,7 +62,7 @@ func TestChecksAndDecisions(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(lh) })
 	repo := gitRepo(t)
-	r := New(config.Default(), lh, nil)
+	r := New(config.Default(), openStore(t, lh), nil)
 
 	it, err := r.Create(repo, "make b.txt say two")
 	if err != nil {
@@ -126,7 +130,7 @@ func TestChecksAndDecisions(t *testing.T) {
 
 func TestGitLinkTamper(t *testing.T) {
 	lh := t.TempDir()
-	r := New(config.Default(), lh, nil)
+	r := New(config.Default(), openStore(t, lh), nil)
 	it, err := r.Create(gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
@@ -143,13 +147,29 @@ func TestGitLinkTamper(t *testing.T) {
 	}
 }
 
-func TestParseVerdict(t *testing.T) {
-	v, err := parseVerdict("thoughts\n```json\n{\"verdict\":\"fail\"}\n```\nmore\n```json\n{\"verdict\": \"pass\", \"summary\": \"ok\"}\n```")
-	if err != nil || v.Verdict != "pass" || v.Summary != "ok" {
-		t.Fatalf("%+v %v", v, err)
+// The verdict comes from the answer; none, or one that does not decode,
+// is a fail.
+func TestSaveVerdict(t *testing.T) {
+	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
+	it, err := r.Create(gitRepo(t), "x")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := parseVerdict("no block"); err == nil {
-		t.Fatal("want error")
+	if err := os.MkdirAll(it.ReviewDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v := saveVerdict(it, "verdict", 1, json.RawMessage(`{"verdict":"pass","summary":"ok","findings":[]}`), "verifier")
+	if v.Verdict != "pass" || v.Summary != "ok" {
+		t.Fatalf("%+v", v)
+	}
+	if got := ReadVerdict(it, 1); got == nil || got.Summary != "ok" {
+		t.Fatalf("saved %+v", got)
+	}
+	if v := saveVerdict(it, "verdict", 2, nil, "verifier"); v.Verdict != "fail" || !strings.Contains(v.Summary, "no verdict") {
+		t.Fatalf("no answer: %+v", v)
+	}
+	if v := saveVerdict(it, "verdict", 3, json.RawMessage(`{"verdict":7}`), "verifier"); v.Verdict != "fail" || !strings.Contains(v.Summary, "unreadable") {
+		t.Fatalf("bad answer: %+v", v)
 	}
 }
 
@@ -178,6 +198,16 @@ func goRepo(t *testing.T) string {
 	return dir
 }
 
+func openStore(t *testing.T, home string) *store.Store {
+	t.Helper()
+	st, err := store.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
 func homeTemp(t *testing.T) string {
 	t.Helper()
 	home, _ := os.UserHomeDir()
@@ -195,7 +225,7 @@ func TestValidateSpec(t *testing.T) {
 	if err := sandbox.Available(); err != nil {
 		t.Skip("no sandbox here:", err)
 	}
-	r := New(config.Default(), homeTemp(t), nil)
+	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
 	it, err := r.Create(goRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +265,7 @@ func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
 	cfg.FinalReview = false
 	cfg.Repos = map[string]config.Repo{repo: {Links: []string{"deps"}}}
 	write(t, filepath.Join(repo, "deps", "lib.txt"), "dep\n") // untracked, like node_modules
-	r := New(cfg, lh, nil)
+	r := New(cfg, openStore(t, lh), nil)
 	it, err := r.Create(repo, "a long request that should not become the commit subject at all")
 	if err != nil {
 		t.Fatal(err)
@@ -279,9 +309,10 @@ func TestDefectiveChecksGoBackToSpec(t *testing.T) {
 		t.Skip("no sandbox here:", err)
 	}
 	cfg := config.Default()
-	r := New(cfg, homeTemp(t), nil)
+	r := New(cfg, openStore(t, homeTemp(t)), nil)
 	r.malachiHome = t.TempDir()
-	r.provider = fake.New(fake.Text("The tests do not parse.\n```json\n{\"verdict\":\"fail\",\"summary\":\"chat_test.go has a raw newline in a string\",\"checksDefective\":true}\n```"))
+	r.provider = fake.New(fake.ToolCalls("The tests do not parse.", fake.Call{ID: "v", Name: "answer", Args: map[string]any{
+		"verdict": "fail", "summary": "chat_test.go has a raw newline in a string", "findings": []any{}, "checksDefective": true}}))
 	it, err := r.Create(gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
@@ -319,5 +350,49 @@ func TestDefectiveChecksGoBackToSpec(t *testing.T) {
 	}
 	if _, ok := r.Current(it.ID); ok {
 		t.Fatal("a current run is left after the step")
+	}
+}
+
+// Settings saved on the agents screen reach the next run.
+func TestAgentSettingsApplyLive(t *testing.T) {
+	r := New(config.Default(), openStore(t, t.TempDir()), nil)
+	it := &item.Item{}
+	_, before, err := r.agent(it, "verifier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, _ := registry.Default("verifier")
+	s := registry.SettingsOf(def)
+	s.Model = "opencode-go/pinned-model"
+	if err := registry.Save(r.Store, r.Cfg, "verifier", s); err != nil {
+		t.Fatal(err)
+	}
+	if _, after, _ := r.agent(it, "verifier"); after != "opencode-go/pinned-model" || after == before {
+		t.Fatalf("model before %s, after %s", before, after)
+	}
+	// A work order in a project gets the project's settings; one in
+	// another project, or found only by its repository, its own.
+	if err := registry.SaveProjectTiers(r.Store, r.Cfg, "gusto", map[string]string{config.TierWork: "opencode-go/gusto-work"}); err != nil {
+		t.Fatal(err)
+	}
+	ps := registry.SettingsOf(def)
+	if err := registry.SaveProject(r.Store, r.Cfg, "gusto", "verifier", ps); err != nil { // unpins
+		t.Fatal(err)
+	}
+	if _, m, _ := r.agent(&item.Item{Project: "gusto"}, "verifier"); m != "opencode-go/gusto-work" {
+		t.Fatalf("project item verifier on %s", m)
+	}
+	if _, m, _ := r.agent(&item.Item{Project: "gusto"}, "builder"); m != "opencode-go/gusto-work" {
+		t.Fatalf("project item builder on %s", m)
+	}
+	if _, m, _ := r.agent(&item.Item{Project: "other"}, "verifier"); m != "opencode-go/pinned-model" {
+		t.Fatalf("other project's verifier on %s", m)
+	}
+	repo := gitRepo(t)
+	if p := (&project.Project{Name: "gusto", Repo: repo}); project.Save(r.Store, p) != nil || p.ID != "gusto" {
+		t.Fatalf("project %+v", p)
+	}
+	if _, m, _ := r.agent(&item.Item{Repo: repo}, "builder"); m != "opencode-go/gusto-work" {
+		t.Fatalf("legacy item in gusto's repo on %s", m)
 	}
 }

@@ -1,0 +1,66 @@
+{{define "project"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{with .Editing}}{{.Name}} · {{else}}New project · {{end}}legion</title>
+{{template "head-links"}}
+</head>
+<body data-signals="{{.Signals}}">
+<main>
+<aside>{{template "sidebar" .Header}}</aside>
+<section class="main">
+<p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+<section class="wizard">
+  {{if .Editing}}
+  <h1>{{.Editing.Name}}</h1>
+  <p class="sub">Changes apply to the next check legion runs, in items already under way too. Models and agents for this project: <a href="/projects/{{.Editing.ID}}/agents">project agents</a>.</p>
+  {{else}}
+  <h1>New project</h1>
+  <ol class="steps">
+    <li data-class:on="$step == 1">Repository</li>
+    <li data-class:on="$step == 2">How to check work</li>
+  </ol>
+
+  <div data-show="$step == 1">
+    <p class="hint">A git repository with at least one commit. legion reads its files to suggest settings; it runs nothing yet.</p>
+    <label>Repository <input data-bind:repo placeholder="~/code/gusto" autofocus
+      data-on:keydown="evt.key == 'Enter' && $repo.trim() && @post('/projects/inspect')"></label>
+    <div class="actions">
+      <button class="primary" data-on:click="$error = ''; @post('/projects/inspect')" data-attr:disabled="!$repo.trim()" data-indicator:inspecting>
+        <span data-show="!$inspecting">Inspect</span><span data-show="$inspecting" style="display:none">Inspecting…</span>
+      </button>
+    </div>
+  </div>
+  {{end}}
+
+  <div data-show="$step == 2"{{if not .Editing}} style="display:none"{{end}}>
+    {{if not .Editing}}{{template "notes"}}{{end}}
+    <label>Name <input data-bind:name></label>
+    <label>Repository <input data-bind:repo class="mono" {{if .Editing}}readonly{{end}}></label>
+    <label>Quality gate
+      <input data-bind:gate class="mono" placeholder="just ci">
+      <small>The repository's own bar, run every round in the sandbox, offline. Empty: the spec's checks alone decide.</small>
+    </label>
+    <label>Syntax check
+      <input data-bind:syntax class="mono" placeholder="gofmt -l -e">
+      <small>Run on the spec's test files before you see a spec; legion appends their paths.</small>
+    </label>
+    <label>Linked directories
+      <textarea data-bind:links rows="3" class="mono" placeholder="web/node_modules"></textarea>
+      <small>One per line: gitignored directories symlinked read-only from this checkout into each worktree, so the gate has its dependencies. Never committed.</small>
+    </label>
+    <div class="actions">
+      {{if not .Editing}}<button data-on:click="$step = 1">Back</button>{{end}}
+      <button class="primary" data-on:click="$error = ''; @post('/projects')" data-attr:disabled="!$name.trim() || !$repo.trim()" data-indicator:saving>
+        {{if .Editing}}Save{{else}}Create project{{end}}
+      </button>
+    </div>
+  </div>
+</section>
+</section>
+</main>
+</body>
+</html>{{end}}
+
+{{define "notes"}}<ul id="notes" class="notes">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}

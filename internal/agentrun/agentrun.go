@@ -3,6 +3,7 @@
 package agentrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,9 +29,14 @@ type Spec struct {
 	Prompt   string
 	LogPath  string    // human-readable transcript
 	Progress io.Writer // one line per tool call; nil for none
-	// Price prices usage on Model; ok false means unknown. With a known
-	// price, the run is aborted once it costs more than Agent.MaxCost.
+	// Price prices usage on Model from legion's price table; ok false
+	// means the table has no price. Each reply is priced by the gateway's
+	// own figure when it reports one, else by Price. The run is aborted
+	// once its priced replies cost more than Agent.MaxCost.
 	Price func(agent.Usage) (cost float64, ok bool)
+	// Answer, when set, has the agent hand back its result as data that
+	// fits a schema, through malachi's answer tool; Result.Answer holds it.
+	Answer *coding.AnswerSpec
 	// OnUpdate receives the run so far: when the session opens and after
 	// every model reply. It runs on the agent loop; keep it quick.
 	OnUpdate func(item.Run)
@@ -46,13 +52,18 @@ var ErrOverBudget = errors.New("over budget")
 type Result struct {
 	Run  item.Run
 	Text string // the last assistant message's text
+	// Answer is the agent's answer, as JSON fitting Spec.Answer's schema;
+	// nil when it gave none.
+	Answer json.RawMessage
 }
 
 // Run opens a session for s, sends the prompt and waits for all its work.
 // The sandbox is on and the network off; the readable roots are the only
 // widening.
 func Run(ctx context.Context, s Spec) (Result, error) {
-	run := item.Run{Agent: s.Agent.Name, Round: s.Round, Model: s.Model, Thinking: s.Agent.Thinking, Started: time.Now(), Log: s.LogPath}
+	run := item.Run{Agent: s.Agent.Name, Round: s.Round, Model: s.Model, Thinking: s.Agent.Thinking,
+		Tier: s.Agent.Tier, Tools: s.Agent.Tools, MaxCost: s.Agent.MaxCost, Role: registry.RoleHash(s.Agent.Role),
+		Started: time.Now(), Log: s.LogPath}
 	res := Result{}
 	fail := func(err error) (Result, error) {
 		run.Ended, run.Outcome, run.Error = time.Now(), "error", err.Error()
@@ -73,6 +84,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		ThinkingLevel: s.Agent.Thinking,
 		Tools:         s.Agent.Tools,
 		Role:          s.Agent.Role,
+		Answer:        s.Answer,
 		Trust:         "yes",
 		Sandbox:       "on",
 		Network:       "off",
@@ -80,7 +92,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		Provider:      s.Provider,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "is not set") {
+		if mk := (*coding.MissingKeyError)(nil); errors.As(err, &mk) {
 			// malachi's message points at its own .env; legion has its own.
 			err = fmt.Errorf("%w (legion reads API keys from $LEGION_HOME/secrets.env, by default ~/.legion/secrets.env)", err)
 		}
@@ -89,9 +101,9 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	defer sess.Close()
 	run.Session = sess.Path()
 	for _, dir := range s.Readable {
-		// "readable already" is success: the sandbox let the agent read it
-		// without being asked. (malachi has no sentinel error for it yet.)
-		if _, err := sess.AddReadableRoot(dir); err != nil && !strings.HasSuffix(err.Error(), "readable already") {
+		// Readable already is success: the sandbox let the agent read it
+		// without being asked.
+		if _, err := sess.AddReadableRoot(dir); err != nil && !errors.Is(err, coding.ErrReadableAlready) {
 			return fail(fmt.Errorf("allow reading %s: %w", dir, err))
 		}
 	}
@@ -106,6 +118,8 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	}
 	update()
 	var over bool
+	// How the replies were priced so far.
+	sources, unpriced := map[string]bool{}, false
 	unsubBudget := sess.Harness.Subscribe(func(e agent.Event) {
 		if _, ok := e.(*agent.TurnEndEvent); ok {
 			run.Turns++
@@ -121,11 +135,19 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 			return
 		}
 		run.Usage = run.Usage.Add(m.Usage)
-		if s.Price != nil {
-			run.Cost, run.CostKnown = s.Price(run.Usage)
+		cost, source := priceReply(m.Usage, s.Price)
+		run.Cost += cost
+		if source == "" {
+			unpriced = true
+		} else {
+			sources[source] = true
 		}
+		run.CostKnown = !unpriced
+		run.CostSource = costSource(sources, unpriced)
 		update()
-		if run.CostKnown && s.Agent.MaxCost > 0 && run.Cost > s.Agent.MaxCost && !over {
+		// Replies with no price add nothing, so the cost is a floor: past
+		// the cap is past it.
+		if s.Agent.MaxCost > 0 && run.Cost > s.Agent.MaxCost && !over {
 			over = true
 			sess.Abort()
 		}
@@ -162,6 +184,15 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	}
 
 	run.Ended, run.Outcome = time.Now(), "ok"
+	if a, ok := sess.Answer(); ok {
+		res.Answer = a
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, a, "", "  ") != nil {
+			pretty.Reset()
+			pretty.Write(a)
+		}
+		fmt.Fprintf(logf, "\n## answer\n\n```json\n%s\n```\n", pretty.Bytes())
+	}
 	if last != nil {
 		res.Text = last.Text()
 		switch last.StopReason {
@@ -180,7 +211,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 			fmt.Fprintf(s.Progress, "  %s · stopped: $%.2f is over its $%.2f cap\n", s.Agent.Name, run.Cost, s.Agent.MaxCost)
 		}
 		run.Outcome = "over_budget"
-		run.Error = fmt.Sprintf("cost $%.2f passed the $%.2f cap (raise agents.%s.maxCost in config.json to allow more)", run.Cost, s.Agent.MaxCost, s.Agent.Name)
+		run.Error = fmt.Sprintf("cost $%.2f passed the $%.2f cap (raise %s's cost cap on the agents screen to allow more)", run.Cost, s.Agent.MaxCost, s.Agent.Name)
 		res.Run = run
 		return res, fmt.Errorf("%s run: %w: %s", s.Agent.Name, ErrOverBudget, run.Error)
 	}
@@ -206,4 +237,39 @@ func truncate(s string, n int) string {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+// Where a run's cost came from.
+const (
+	CostGateway = "gateway" // the gateway's own figure for every reply
+	CostPrices  = "prices"  // legion's price table
+	CostMixed   = "mixed"   // some of each
+)
+
+// priceReply prices one reply: the gateway's figure when it reports one
+// (OpenCode's list price, OpenRouter's charge), which knows caching and
+// long-context rates; else the price table. source is "" when neither has
+// a price.
+func priceReply(u agent.Usage, table func(agent.Usage) (float64, bool)) (cost float64, source string) {
+	if u.Cost.Total > 0 {
+		return u.Cost.Total, CostGateway
+	}
+	if table != nil {
+		if c, ok := table(u); ok {
+			return c, CostPrices
+		}
+	}
+	return 0, ""
+}
+
+func costSource(sources map[string]bool, unpriced bool) string {
+	switch {
+	case len(sources) > 1:
+		return CostMixed
+	case sources[CostGateway]:
+		return CostGateway
+	case sources[CostPrices]:
+		return CostPrices
+	}
+	return ""
 }

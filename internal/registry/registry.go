@@ -14,8 +14,18 @@ import (
 //go:embed roles/*.md
 var roles embed.FS
 
+// Kinds of agent. A coding agent is a malachi session with tools; a
+// classifier asks a decision model typed questions and gets probabilities
+// back; an embedder is only a model, turning text into vectors.
+const (
+	KindCoding     = "coding"
+	KindClassifier = "classifier"
+	KindEmbedding  = "embedding"
+)
+
 type Agent struct {
 	Name     string
+	Kind     string
 	Purpose  string
 	Tier     string
 	Model    string // pinned by config; empty means the tier's model
@@ -23,9 +33,24 @@ type Agent struct {
 	MaxCost  float64  // USD per run; enforced when the model has a price
 	Tools    []string // malachi built-ins; see coding.Options.Tools
 	Role     string   // opens the system prompt
+	// Questions are what a classifier asks about each work order.
+	Questions []config.Question
 }
 
 var builtin = []Agent{
+	{
+		Name:      "classifier",
+		Kind:      KindClassifier,
+		Purpose:   "asks a decision model typed questions about each work order, for routing and memory (not used by the pipeline yet)",
+		Tier:      config.TierDecision,
+		Questions: DefaultQuestions,
+	},
+	{
+		Name:    "embedder",
+		Kind:    KindEmbedding,
+		Purpose: "turns work orders and specs into vectors, so legion can find past work like a new order (not used by the pipeline yet)",
+		Tier:    config.TierEmbedding,
+	},
 	{
 		Name:     "scout",
 		Purpose:  "explores the repository and briefs the spec agent, so the strong model reads less",
@@ -79,11 +104,16 @@ func Get(cfg config.Config, name string) (Agent, error) {
 		if a.Name != name {
 			continue
 		}
-		b, err := roles.ReadFile("roles/" + name + ".md")
-		if err != nil {
-			return a, err
+		if a.Kind == "" {
+			a.Kind = KindCoding
 		}
-		a.Role = string(b)
+		if a.Kind == KindCoding { // only a session has a role prompt
+			b, err := roles.ReadFile("roles/" + name + ".md")
+			if err != nil {
+				return a, err
+			}
+			a.Role = string(b)
+		}
 		if o, ok := cfg.Agents[name]; ok {
 			if o.Tier != "" {
 				a.Tier = o.Tier
@@ -97,6 +127,12 @@ func Get(cfg config.Config, name string) (Agent, error) {
 			}
 			if o.MaxCost > 0 {
 				a.MaxCost = o.MaxCost
+			}
+			if o.Role != "" {
+				a.Role = o.Role
+			}
+			if o.Questions != nil {
+				a.Questions = o.Questions
 			}
 		}
 		return a, nil

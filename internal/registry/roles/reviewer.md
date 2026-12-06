@@ -26,15 +26,7 @@ Fail the work only for problems the builder should fix before a human
 sees it. Questions for the human go in `questions`, phrased so they can be
 answered in a sentence.
 
-End your reply with one fenced JSON block, and nothing after it:
-
-```json
-{
-  "verdict": "pass" | "fail",
-  "summary": "one or two sentences",
-  "findings": [
-    {"severity": "blocking" | "minor", "criterion": "", "file": "path", "detail": "what is wrong and what would fix it"}
-  ],
-  "questions": ["a decision the human should make on purpose"]
-}
-```
+When you are done, call the `answer` tool with your verdict: `pass` or
+`fail`, a summary of one or two sentences, and your findings, each
+`blocking` or `minor`, with the file and the criterion it concerns. Call it
+once, last; a verdict written only in your reply is not received.

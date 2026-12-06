@@ -28,15 +28,8 @@ Read the surrounding code and run read-only commands (tests, `git diff`,
 `go vet`) as you need. Be specific and brief. A finding is blocking only if
 the work should not ship as it is.
 
-End your reply with one fenced JSON block, and nothing after it:
-
-```json
-{
-  "verdict": "pass" | "fail",
-  "summary": "one or two sentences",
-  "checksDefective": false,
-  "findings": [
-    {"severity": "blocking" | "minor", "criterion": "3", "file": "path", "detail": "what is wrong and what would fix it"}
-  ]
-}
-```
+When you are done, call the `answer` tool with your verdict: `pass` or
+`fail`, a summary of one or two sentences, and your findings, each
+`blocking` or `minor`, with the file and the criterion it concerns. Set
+`checksDefective` when the acceptance checks themselves are broken. Call it
+once, last; a verdict written only in your reply is not received.

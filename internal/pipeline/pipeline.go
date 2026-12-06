@@ -24,12 +24,15 @@ import (
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/coding"
 
 	"github.com/ddombrow/malachi-legion/internal/agentrun"
 	"github.com/ddombrow/malachi-legion/internal/checks"
 	"github.com/ddombrow/malachi-legion/internal/config"
 	"github.com/ddombrow/malachi-legion/internal/item"
+	"github.com/ddombrow/malachi-legion/internal/project"
 	"github.com/ddombrow/malachi-legion/internal/registry"
+	"github.com/ddombrow/malachi-legion/internal/store"
 )
 
 // Event is something a frontend may want to show. Changed means the item's
@@ -42,8 +45,8 @@ type Event struct {
 
 type Runner struct {
 	Cfg    config.Config
-	Home   string
-	Notify func(Event) // may be nil
+	Store  *store.Store // the records; item directories are under Store.Home
+	Notify func(Event)  // may be nil
 
 	// provider and malachiHome replace the real ones in tests.
 	provider    agent.Provider
@@ -54,8 +57,8 @@ type Runner struct {
 	current map[string]item.Run // what each running item is doing now
 }
 
-func New(cfg config.Config, home string, notify func(Event)) *Runner {
-	return &Runner{Cfg: cfg, Home: home, Notify: notify, running: map[string]bool{}, current: map[string]item.Run{}}
+func New(cfg config.Config, st *store.Store, notify func(Event)) *Runner {
+	return &Runner{Cfg: cfg, Store: st, Notify: notify, running: map[string]bool{}, current: map[string]item.Run{}}
 }
 
 // Current returns what the item is doing right now, as a run whose Outcome
@@ -92,17 +95,18 @@ func (r *Runner) Running(id string) bool {
 }
 
 // Create makes a new item for request against repo, which must be a git
-// repository; the item's worktree starts from its HEAD.
+// repository; the item's worktree starts from its HEAD. The item belongs to
+// the repository's project, if it has one.
 func (r *Runner) Create(repo, request string) (*item.Item, error) {
-	repo, err := filepath.Abs(repo)
+	top, err := project.Toplevel(repo)
 	if err != nil {
 		return nil, err
 	}
-	top, err := git(repo, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return nil, fmt.Errorf("%s is not a git repository: %w", repo, err)
+	pid := ""
+	if p := project.ForRepo(r.Store, top); p != nil {
+		pid = p.ID
 	}
-	it, err := item.New(r.Home, strings.TrimSpace(top), strings.TrimSpace(request))
+	it, err := item.New(r.Store, pid, top, strings.TrimSpace(request))
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +265,7 @@ func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 	if err != nil {
 		return err
 	}
-	a, model, err := r.agent("spec")
+	a, model, err := r.agent(it, "spec")
 	if err != nil {
 		return err
 	}
@@ -339,12 +343,12 @@ func (r *Runner) validateSpec(ctx context.Context, it *item.Item, n int) (string
 			p = append(p, fmt.Sprintf("- checks/files/%s is named after the factory. Name test files after what they test, as the project names its tests.", f))
 		}
 	}
-	if syn := r.Cfg.Repo(it.Repo).Syntax; syn != "" && len(files) > 0 {
+	if syn := r.Settings(it).Syntax; syn != "" && len(files) > 0 {
 		if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
 			return "", err
 		}
 		f := strings.Fields(syn)
-		c, err := r.runCommand(ctx, it, "syntax", fmt.Sprintf("spec-%d", n), f[0], append(f[1:], files...)...)
+		c, err := r.runCommand(ctx, it, "syntax", fmt.Sprintf("spec-%d", n), syn+" "+strings.Join(files, " "), f[0], append(f[1:], files...)...)
 		if err != nil {
 			return "", err
 		}
@@ -361,7 +365,7 @@ func (r *Runner) scout(ctx context.Context, it *item.Item) (string, error) {
 	if b, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(b)) > 0 {
 		return string(b), nil
 	}
-	a, model, err := r.agent("scout")
+	a, model, err := r.agent(it, "scout")
 	if err != nil {
 		return "", err
 	}
@@ -390,7 +394,7 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
 		return err
 	}
-	a, model, err := r.agent("builder")
+	a, model, err := r.agent(it, "builder")
 	if err != nil {
 		return err
 	}
@@ -463,7 +467,7 @@ func (r *Runner) verify(ctx context.Context, it *item.Item) error {
 		return err
 	}
 
-	a, model, err := r.agent("verifier")
+	a, model, err := r.agent(it, "verifier")
 	if err != nil {
 		return err
 	}
@@ -472,7 +476,7 @@ Diff against the base commit: %s
 Acceptance checks %s; output: %s`,
 		filepath.Join(it.SpecDir(), "SPEC.md"), diffPath, status(&chk), it.Path(chk.Output))
 	if gate != nil {
-		prompt += fmt.Sprintf("\nThe repository's own quality gate (%s) %s; output: %s", r.Cfg.Repo(it.Repo).Gate, status(gate), it.Path(gate.Output))
+		prompt += fmt.Sprintf("\nThe repository's own quality gate (%s) %s; output: %s", r.Settings(it).Gate, status(gate), it.Path(gate.Output))
 	}
 	if len(chk.Tampered) > 0 {
 		prompt += "\n\nThe builder changed or deleted these check files (legion restored them): " + strings.Join(chk.Tampered, ", ")
@@ -480,6 +484,7 @@ Acceptance checks %s; output: %s`,
 	r.log(it, fmt.Sprintf("verifier round %d started (%s)", round, model))
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
+		Answer:   verdictAnswer(false),
 		Cwd:      it.Worktree(),
 		Readable: append([]string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)}, r.linkTargets(it)...),
 		Prompt:   prompt,
@@ -488,7 +493,7 @@ Acceptance checks %s; output: %s`,
 	if err != nil {
 		return err
 	}
-	v := saveVerdict(it, "verdict", round, res.Text, "verifier")
+	v := saveVerdict(it, "verdict", round, res.Answer, "verifier")
 
 	gatePass := gate == nil || gate.Passed
 	r.log(it, fmt.Sprintf("round %d: checks %s, gate %s, verifier %s", round, passFail(chk.Passed), map[bool]string{true: passFail(gatePass), false: "none"}[gate != nil], v.Verdict))
@@ -519,7 +524,7 @@ Acceptance checks %s; output: %s`,
 	var fb strings.Builder
 	fmt.Fprintf(&fb, "The previous round did not pass verification.\n\nAcceptance checks: %s (output: %s)\n", status(&chk), it.Path(chk.Output))
 	if gate != nil {
-		fmt.Fprintf(&fb, "Quality gate (%s): %s (output: %s)\n", r.Cfg.Repo(it.Repo).Gate, status(gate), it.Path(gate.Output))
+		fmt.Fprintf(&fb, "Quality gate (%s): %s (output: %s)\n", r.Settings(it).Gate, status(gate), it.Path(gate.Output))
 	}
 	if len(chk.Tampered) > 0 {
 		fmt.Fprintf(&fb, "You changed check files, which is not allowed: %s\n", strings.Join(chk.Tampered, ", "))
@@ -534,7 +539,7 @@ Acceptance checks %s; output: %s`,
 // judges the work against the original request, not just the spec.
 func (r *Runner) review(ctx context.Context, it *item.Item) error {
 	round := it.Round()
-	a, model, err := r.agent("reviewer")
+	a, model, err := r.agent(it, "reviewer")
 	if err != nil {
 		return err
 	}
@@ -555,6 +560,7 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 	r.log(it, fmt.Sprintf("final review of round %d started (%s)", round, model))
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
+		Answer:   verdictAnswer(true),
 		Cwd:      it.Worktree(),
 		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)},
 		Prompt:   prompt,
@@ -563,7 +569,7 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 	if err != nil {
 		return err
 	}
-	v := saveVerdict(it, "review", round, res.Text, "reviewer")
+	v := saveVerdict(it, "review", round, res.Answer, "reviewer")
 	r.log(it, fmt.Sprintf("final review of round %d: %s", round, v.Verdict))
 	if v.Verdict == "pass" || round >= r.Cfg.MaxBuildRounds {
 		it.State = item.StateResultReview
@@ -584,7 +590,7 @@ func (r *Runner) Readiness(it *item.Item) (ok bool, problems []string) {
 	} else if len(c.Tampered) > 0 {
 		problems = append(problems, "the builder changed check files")
 	}
-	if r.Cfg.Repo(it.Repo).Gate != "" {
+	if r.Settings(it).Gate != "" {
 		if g := it.Latest("gate"); g == nil || !g.Passed {
 			problems = append(problems, "the quality gate fails")
 		}
@@ -646,13 +652,31 @@ func (r *Runner) commitMessage(it *item.Item, d item.Decision) string {
 
 // --- helpers --------------------------------------------------------------
 
-func (r *Runner) agent(name string) (registry.Agent, string, error) {
-	a, err := registry.Get(r.Cfg, name)
+// agent resolves name for it's project with the agent settings as they
+// are now: edits on the agents screens apply from the next run.
+func (r *Runner) agent(it *item.Item, name string) (registry.Agent, string, error) {
+	setup, err := registry.Load(r.Cfg, r.Store, r.projectOf(it))
+	if err != nil {
+		return registry.Agent{}, "", err
+	}
+	a, err := setup.Get(name)
 	if err != nil {
 		return a, "", err
 	}
-	model, err := registry.ResolveModel(r.Cfg, a)
+	model, err := setup.Model(a)
 	return a, model, err
+}
+
+// projectOf is it's project id: recorded, or for items from before
+// projects, the project of its repository; "" for none.
+func (r *Runner) projectOf(it *item.Item) string {
+	if it.Project != "" {
+		return it.Project
+	}
+	if p := project.ForRepo(r.Store, it.Repo); p != nil {
+		return p.ID
+	}
+	return ""
 }
 
 func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (agentrun.Result, error) {
@@ -660,12 +684,13 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 	s.OnUpdate = func(run item.Run) { r.setCurrent(it, run) }
 	s.Provider, s.Home = r.provider, r.malachiHome
 	defer r.clearCurrent(it)
-	s.Price = func(u agent.Usage) (float64, bool) {
-		if c, ok := r.Cfg.Cost(s.Model, u); ok {
-			return c, true
+	// For replies the gateway does not price itself.
+	s.Price = func(u agent.Usage) (float64, bool) { return r.Cfg.Cost(s.Model, u) }
+	// The run records its role prompt by hash; keep the text it names.
+	if h := registry.RoleHash(s.Agent.Role); h != "" {
+		if err := r.Store.PutRole(h, s.Agent.Role); err != nil {
+			return agentrun.Result{}, err
 		}
-		// No price configured: trust the provider's figure if it gave one.
-		return u.Cost.Total, u.Cost.Total > 0
 	}
 	res, err := agentrun.Run(ctx, s)
 	it.Runs = append(it.Runs, res.Run)
@@ -674,7 +699,7 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 	} else if res.Run.CostKnown {
 		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens, $%.3f", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, res.Run.Cost))
 	} else {
-		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens (no price for %s)", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, s.Model))
+		r.log(it, fmt.Sprintf("%s finished: %d turns, %d tokens, at least $%.3f (some replies had no price: %s reported none and config.json has none)", s.Agent.Name, res.Run.Turns, res.Run.Usage.TotalTokens, res.Run.Cost, s.Model))
 	}
 	if serr := it.Save(); err == nil {
 		err = serr
@@ -704,18 +729,31 @@ func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) err
 	return it.Save()
 }
 
+// Settings are how work on it is checked: its project's settings, read
+// fresh each time, else config.json's for its repository.
+func (r *Runner) Settings(it *item.Item) config.Repo {
+	if it.Project != "" {
+		if p, err := project.Load(r.Store, it.Project); err == nil {
+			return p.Settings()
+		}
+	} else if p := project.ForRepo(r.Store, it.Repo); p != nil {
+		return p.Settings()
+	}
+	return r.Cfg.Repo(it.Repo)
+}
+
 // runGate runs the repository's quality gate, if it has one.
 func (r *Runner) runGate(ctx context.Context, it *item.Item, label string) (*item.Checks, error) {
-	gate := r.Cfg.Repo(it.Repo).Gate
+	gate := r.Settings(it).Gate
 	if gate == "" {
 		return nil, nil
 	}
-	return r.runCommand(ctx, it, "gate", label, "bash", "-c", gate)
+	return r.runCommand(ctx, it, "gate", label, gate, "bash", "-c", gate)
 }
 
 // runCommand runs a command of legion's own in the worktree, sandboxed, and
-// records it.
-func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, name string, args ...string) (*item.Checks, error) {
+// records it; command is how the record shows it.
+func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, command, name string, args ...string) (*item.Checks, error) {
 	r.log(it, fmt.Sprintf("running %s (%s)", kind, label))
 	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round(), Started: time.Now()})
 	defer r.clearCurrent(it)
@@ -727,7 +765,7 @@ func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, nam
 	if err := os.WriteFile(it.Path(out), output, 0o644); err != nil {
 		return nil, err
 	}
-	it.Checks = append(it.Checks, item.Checks{Kind: kind, Label: label, At: time.Now(), ExitCode: code, Passed: code == 0, Output: out})
+	it.Checks = append(it.Checks, item.Checks{Kind: kind, Label: label, Command: command, At: time.Now(), ExitCode: code, Passed: code == 0, Output: out})
 	r.log(it, fmt.Sprintf("%s (%s): exit %d", kind, label, code))
 	return &it.Checks[len(it.Checks)-1], it.Save()
 }
@@ -739,7 +777,7 @@ func (r *Runner) timeout() time.Duration {
 // linkTargets are the main checkout's directories linked into worktrees.
 func (r *Runner) linkTargets(it *item.Item) []string {
 	var out []string
-	for _, l := range r.Cfg.Repo(it.Repo).Links {
+	for _, l := range r.Settings(it).Links {
 		if p := filepath.Join(it.Repo, l); exists(p) {
 			out = append(out, p)
 		}
@@ -754,7 +792,7 @@ func (r *Runner) stage(it *item.Item) error {
 		return err
 	}
 	args := []string{"add", "-A", "--", "."}
-	for _, l := range r.Cfg.Repo(it.Repo).Links {
+	for _, l := range r.Settings(it).Links {
 		args = append(args, ":(exclude)"+filepath.ToSlash(l))
 	}
 	if out, err := git(it.Worktree(), args...); err != nil {
@@ -776,7 +814,7 @@ func (r *Runner) ensureWorktree(it *item.Item) error {
 		return fmt.Errorf("worktree: %v: %s", err, out)
 	}
 	r.log(it, "worktree "+it.Branch+" at "+short(it.Base))
-	for _, l := range r.Cfg.Repo(it.Repo).Links {
+	for _, l := range r.Settings(it).Links {
 		src, dst := filepath.Join(it.Repo, l), filepath.Join(it.Worktree(), l)
 		if !exists(src) || exists(dst) {
 			continue
@@ -836,21 +874,40 @@ func (r *Runner) changed(it *item.Item) {
 	}
 }
 
-var jsonBlock = regexp.MustCompile("(?s)```json\\s*(\\{.*?\\})\\s*```")
-
-func parseVerdict(text string) (Verdict, error) {
-	var v Verdict
-	m := jsonBlock.FindAllStringSubmatch(text, -1)
-	if len(m) == 0 {
-		return v, errors.New("no ```json block")
+// verdictAnswer is the schema the verifier (review false) or the final
+// reviewer (review true) answers in, through malachi's answer tool: a
+// Verdict, with checksDefective for the verifier and questions for the
+// reviewer.
+func verdictAnswer(review bool) *coding.AnswerSpec {
+	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+	props := map[string]any{
+		"verdict": map[string]any{"type": "string", "enum": []any{"pass", "fail"}},
+		"summary": str("One or two sentences."),
+		"findings": map[string]any{"type": "array", "items": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"severity":  map[string]any{"type": "string", "enum": []any{"blocking", "minor"}},
+				"criterion": str("The spec's acceptance criterion it concerns, if any."),
+				"file":      str("The file it is in, if any."),
+				"detail":    str("What is wrong and what would fix it."),
+			},
+			"required":             []any{"severity", "detail"},
+			"additionalProperties": false,
+		}},
 	}
-	if err := json.Unmarshal([]byte(m[len(m)-1][1]), &v); err != nil {
-		return v, err
+	desc := "Your verdict on this round's work. Call it once, last."
+	if review {
+		props["questions"] = map[string]any{"type": "array", "items": str("A decision the human should make on purpose, answerable in a sentence.")}
+		desc = "Your final review. Call it once, last."
+	} else {
+		props["checksDefective"] = map[string]any{"type": "boolean", "description": "The acceptance checks themselves are broken, so the spec must change."}
 	}
-	if v.Verdict != "pass" && v.Verdict != "fail" {
-		return v, fmt.Errorf("verdict %q", v.Verdict)
-	}
-	return v, nil
+	return &coding.AnswerSpec{Description: desc, Schema: map[string]any{
+		"type":                 "object",
+		"properties":           props,
+		"required":             []any{"verdict", "summary", "findings"},
+		"additionalProperties": false,
+	}}
 }
 
 // git runs git in dir. Agents can write anything in a worktree, so legion's
@@ -969,12 +1026,15 @@ func findings(v Verdict) string {
 	return b.String()
 }
 
-// saveVerdict parses an agent's verdict and saves it as <name>-<round>.json.
-// An unreadable reply counts as a fail.
-func saveVerdict(it *item.Item, name string, round int, text, who string) Verdict {
-	v, err := parseVerdict(text)
-	if err != nil {
-		v = Verdict{Verdict: "fail", Summary: "The " + who + "'s reply had no readable verdict: " + err.Error()}
+// saveVerdict reads an agent's answer and saves it as <name>-<round>.json.
+// No answer counts as a fail.
+func saveVerdict(it *item.Item, name string, round int, answer json.RawMessage, who string) Verdict {
+	var v Verdict
+	switch {
+	case answer == nil:
+		v = Verdict{Verdict: "fail", Summary: "The " + who + " gave no verdict."}
+	case json.Unmarshal(answer, &v) != nil:
+		v = Verdict{Verdict: "fail", Summary: "The " + who + "'s verdict was unreadable."}
 	}
 	b, _ := json.MarshalIndent(v, "", "  ")
 	_ = os.WriteFile(filepath.Join(it.ReviewDir(), fmt.Sprintf("%s-%d.json", name, round)), b, 0o644)

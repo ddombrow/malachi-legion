@@ -10,12 +10,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
 	"github.com/ddombrow/malachi/coding"
-	"github.com/ddombrow/malachi/sandbox"
 )
 
 type Result struct {
@@ -105,46 +103,24 @@ func Files(checksDir string) []string {
 	return out
 }
 
-// Exec runs a command in dir under malachi's sandbox: writes only in dir
-// (and temp and build caches), reads also in readable, no network but a
-// private loopback, and the
-// small environment malachi gives its own commands, so no API keys. A
-// non-zero exit is a result, not an error.
+// Exec runs a command in dir under malachi's sandbox, as a session there
+// would have it (the user's sandbox settings included), with the sandbox
+// on, no network but a private loopback (so tests can serve on localhost),
+// reads also in readable, and the small environment malachi gives its own
+// commands plus Go's build settings, so no API keys. A non-zero exit is a
+// result, not an error.
 func Exec(ctx context.Context, dir string, readable []string, timeout time.Duration, name string, args ...string) (exitCode int, output []byte, err error) {
-	pol := sandbox.Build(sandbox.Config{
-		Cwd:   dir,
-		Home:  coding.Home(),
-		NoNet: true,
-		// A private loopback, so tests can serve on localhost; it reaches
-		// neither the host's services nor the network.
-		Loopback:      true,
-		LoopbackAsked: true,
-		Readable:      readable,
-	})
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd, err := sandbox.Command(ctx, pol, name, args...)
-	if err != nil {
-		return 0, nil, err
+	res, err := coding.RunCommand(ctx, coding.CommandOptions{
+		Cwd:      dir,
+		Sandbox:  "on",
+		Network:  "off",
+		Loopback: "on",
+		Readable: readable,
+		Env:      []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOTOOLCHAIN", "GOFLAGS"},
+		Timeout:  timeout,
+	}, name, args...)
+	if res.TimedOut {
+		res.Output = append(res.Output, "\n[legion: timed out]\n"...)
 	}
-	cmd.Dir = dir
-	cmd.Env = coding.ToolOptions{}.EnvironmentFor([]string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOTOOLCHAIN", "GOFLAGS"})
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Start()
-	sandbox.Started(cmd)
-	if err == nil {
-		err = cmd.Wait()
-	}
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, out.Bytes(), nil
-	case errors.As(err, &exit):
-		if ctx.Err() != nil {
-			out.WriteString("\n[legion: timed out]\n")
-		}
-		return exit.ExitCode(), out.Bytes(), nil
-	}
-	return 0, out.Bytes(), err
+	return res.ExitCode, res.Output, err
 }

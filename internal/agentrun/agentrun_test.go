@@ -91,3 +91,67 @@ func TestReadableAlready(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// billed replies with a tool call the gateway prices at cost dollars.
+func billed(cost float64) fake.Script {
+	return func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		i := b.ToolCallStart("c1", "glob")
+		b.ToolCallDelta(i, `{"pattern":"*"}`)
+		b.ToolCallEnd(i)
+		b.Message().Usage = agent.Usage{Input: 1000, TotalTokens: 1000, Cost: agent.UsageCost{Total: cost}}
+		b.Done(agent.StopToolUse)
+	}
+}
+
+// runPriced runs scout on model, priced by the table only if it lists model.
+func runPriced(t *testing.T, model string, prices map[string]config.Price, maxCost float64, scripts ...fake.Script) (Result, error, *fake.Provider) {
+	t.Helper()
+	a, err := registry.Get(config.Default(), "scout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.MaxCost = maxCost
+	cfg := config.Config{Prices: prices}
+	dir := t.TempDir()
+	p := fake.New(scripts...)
+	res, err := Run(context.Background(), Spec{
+		Agent: a, Model: model, Round: 1, Cwd: dir, Prompt: "go",
+		LogPath:  filepath.Join(dir, "log.md"),
+		Price:    func(u agent.Usage) (float64, bool) { return cfg.Cost(model, u) },
+		Home:     t.TempDir(),
+		Provider: p,
+	})
+	return res, err, p
+}
+
+func TestGatewayCostHoldsTheCap(t *testing.T) {
+	// No table price, but the gateway prices each reply: the cap holds.
+	res, err, p := runPriced(t, "opencode-go/unlisted", nil, 1, billed(0.6), billed(0.6), billed(0.6), fake.Text("done"))
+	if !errors.Is(err, ErrOverBudget) || p.Calls() != 2 {
+		t.Fatalf("err %v after %d calls", err, p.Calls())
+	}
+	if res.Run.Cost != 1.2 || !res.Run.CostKnown || res.Run.CostSource != CostGateway {
+		t.Fatalf("run %+v", res.Run)
+	}
+}
+
+func TestCostSources(t *testing.T) {
+	prices := map[string]config.Price{"opencode-go/listed": {Input: 4, Output: 20}}
+	// One reply priced by the gateway, one by the table ($4), the last
+	// (no usage) by the table at $0.
+	res, err, _ := runPriced(t, "opencode-go/listed", prices, 10, billed(0.25), costly, fake.Text("done"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Run.Cost != 4.25 || !res.Run.CostKnown || res.Run.CostSource != CostMixed {
+		t.Fatalf("mixed run %+v", res.Run)
+	}
+	// A reply with neither price makes the cost a floor, still capped.
+	res, err, p := runPriced(t, "opencode-go/unlisted", nil, 1, costly, billed(2), billed(2), fake.Text("done"))
+	if !errors.Is(err, ErrOverBudget) || p.Calls() != 2 {
+		t.Fatalf("err %v after %d calls", err, p.Calls())
+	}
+	if res.Run.Cost != 2 || res.Run.CostKnown || res.Run.CostSource != CostGateway {
+		t.Fatalf("floor run %+v", res.Run)
+	}
+}

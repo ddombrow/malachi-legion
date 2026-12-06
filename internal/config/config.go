@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/coding"
 )
 
 // Tiers name what a model is for, so agents ask for a tier, never a model,
@@ -29,9 +31,13 @@ type Config struct {
 	// Prices are USD per million tokens, by model reference. A model without
 	// one has no known cost, and no budget can be enforced on it.
 	Prices map[string]Price `json:"prices,omitempty"`
-	// Agents override the registry's built-in definitions by name.
+	// Agents override the registry's built-in definitions by name. legion
+	// imports these into its database once; after that the agents screen
+	// edits them there, and this field is not read.
 	Agents map[string]AgentOverride `json:"agents,omitempty"`
 	// Repos holds per-repository settings, keyed by path ("~/" allowed).
+	// Projects (internal/project) have taken over: legion imports these as
+	// projects once, and uses them only for a repository with no project.
 	Repos map[string]Repo `json:"repos,omitempty"`
 	// MaxBuildRounds bounds build → verify loops before a human is asked.
 	MaxBuildRounds int `json:"maxBuildRounds"`
@@ -54,6 +60,31 @@ type AgentOverride struct {
 	Tools    []string `json:"tools,omitempty"`
 	// MaxCost aborts a run of this agent once it has cost this many USD.
 	MaxCost float64 `json:"maxCost,omitempty"`
+	// Role replaces the role prompt that opens the agent's system prompt.
+	Role string `json:"role,omitempty"`
+	// Questions replace a classifier's questions.
+	Questions []Question `json:"questions,omitempty"`
+}
+
+// Question is one typed question a classifier asks a decision model about
+// a work order. Name keys its answer.
+type Question struct {
+	Name         string `json:"name"`
+	Type         string `json:"type"` // choice, score, yesno
+	Instructions string `json:"instructions"`
+	// Options are a choice's answers, in order (choice).
+	Options []Option `json:"options,omitempty"`
+	// Levels are a score's scale, lowest first (score).
+	Levels []string `json:"levels,omitempty"`
+	// Yes and No say what each answer means (yesno; optional).
+	Yes string `json:"yes,omitempty"`
+	No  string `json:"no,omitempty"`
+}
+
+// Option is one answer to a choice question and what it means.
+type Option struct {
+	Name    string `json:"name"`
+	Meaning string `json:"meaning,omitempty"`
 }
 
 // Repo is how legion checks work in one repository. Commands run from the
@@ -100,6 +131,45 @@ type Price struct {
 }
 
 // Cost prices usage on model; ok is false when the model has no price.
+// ReportsCost reports whether model's malachi provider puts each reply's
+// cost in its usage (its reportsCost setting: OpenCode Go's list price,
+// OpenRouter's charge), so its runs need no entry in Prices for a cost cap
+// to hold. It reads malachi's settings each time, so an edit there counts
+// at once.
+var ReportsCost = func(model string) bool {
+	settings, err := coding.LoadSettings(coding.Home())
+	if err != nil {
+		return false
+	}
+	pc, _, err := settings.ResolveModel(model)
+	return err == nil && pc.ReportsCost != nil && *pc.ReportsCost
+}
+
+// CostReporting lists the malachi providers that report each reply's cost.
+func CostReporting() []string {
+	settings, err := coding.LoadSettings(coding.Home())
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for name, pc := range settings.ProviderConfigs() {
+		if pc.ReportsCost != nil && *pc.ReportsCost {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Priced reports whether runs on model get a price: from the gateway, or
+// from Prices.
+func (c Config) Priced(model string) bool {
+	if _, ok := c.Prices[model]; ok {
+		return true
+	}
+	return ReportsCost(model)
+}
+
 func (c Config) Cost(model string, u agent.Usage) (cost float64, ok bool) {
 	p, ok := c.Prices[model]
 	if !ok {
@@ -119,14 +189,24 @@ func (c Config) Cost(model string, u agent.Usage) (cost float64, ok bool) {
 func Default() Config {
 	return Config{
 		Models: map[string]string{
-			TierStrong:    "opencode-go/kimi-k3.1-pro",
-			TierWork:      "opencode-go/glm-5.3",
-			TierCheap:     "opencode-go/glm-5.3-flash",
+			TierStrong:    "opencode-go/gemini-4-argon",
+			TierWork:      "opencode-go/grok-4.7",
+			TierCheap:     "opencode-go/gpt-6-luna",
 			TierDecision:  "opencode-go/gemini-decision-1",
-			TierEmbedding: "opencode-go/qwen3-embedding-8b",
+			TierEmbedding: "opencode-go/gemini-embedding-2",
 		},
+		// List prices from OpenCode Go's model list. Grok and GPT charge more
+		// past a long context (grok 4/12 over 200k tokens, gpt 0.2/0.75 over
+		// 272k); these are the prices below it.
 		Prices: map[string]Price{
-			"opencode-go/gemini-4-argon": {Input: 4, Output: 20},
+			"opencode-go/gemini-4-argon": {Input: 4, Output: 20, CacheRead: 0.2},
+			"opencode-go/grok-4.7":       {Input: 2, Output: 6, CacheRead: 0.5},
+			"opencode-go/gpt-6-luna":     {Input: 0.1, Output: 0.5, CacheRead: 0.01, CacheWrite: 0.125},
+			// From OpenCode Go's list_cost on recorded replies (malachi's
+			// testdata): 6 tokens for $0.0000012; 234 for $0.0000234.
+			// Decision replies are probabilities, with no output tokens.
+			"opencode-go/gemini-embedding-2": {Input: 0.2},
+			"opencode-go/gemini-decision-1":  {Input: 0.1},
 		},
 		MaxBuildRounds:      3,
 		MaxSpecAttempts:     3,

@@ -1,22 +1,22 @@
-// Package item stores work items: one directory per item holding the
-// request, the spec and checks, the builder's worktree, every agent run and
-// every human decision. The records are the product as much as the code is:
+// Package item stores work items: a record in legion's database holding
+// every agent run, every check legion ran and every human decision, and a
+// directory per item holding the request, the spec and checks, the
+// builder's worktree, logs and what reviewers are shown. The records are the product as much as the code is:
 // they are what later classifiers and memory learn from.
 package item
 
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+
+	"github.com/ddombrow/malachi-legion/internal/store"
 )
 
 type State string
@@ -34,7 +34,10 @@ const (
 )
 
 type Item struct {
-	ID        string     `json:"id"`
+	ID string `json:"id"`
+	// Project is the id of the project the item was created in; empty for
+	// items from before projects, which go by Repo.
+	Project   string     `json:"project,omitempty"`
 	Repo      string     `json:"repo"`
 	Base      string     `json:"base"`   // commit the worktree started from
 	Branch    string     `json:"branch"` // legion/<id>
@@ -56,34 +59,46 @@ type Item struct {
 	// when it gave up sending them back; shown to the human reviewer.
 	SpecProblem string `json:"specProblem,omitempty"`
 
+	st  *store.Store
 	dir string
 }
 
 // Run is one agent session.
 type Run struct {
-	Agent    string      `json:"agent"`
-	Round    int         `json:"round"`
-	Model    string      `json:"model"`
-	Thinking string      `json:"thinking"`
-	Started  time.Time   `json:"started"`
-	Ended    time.Time   `json:"ended"`
-	Usage    agent.Usage `json:"usage"`
-	// Cost is legion's own pricing of Usage (config prices); CostKnown is
-	// false when the model has no price.
-	Cost      float64 `json:"cost"`
-	CostKnown bool    `json:"costKnown"`
-	Turns     int     `json:"turns"`
-	Session   string  `json:"session,omitempty"` // malachi session file
-	Log       string  `json:"log"`
-	Outcome   string  `json:"outcome"` // ok, error, aborted
-	Error     string  `json:"error,omitempty"`
+	Agent    string `json:"agent"`
+	Round    int    `json:"round"`
+	Model    string `json:"model"`
+	Thinking string `json:"thinking"`
+	// How the agent was set up for this run: settings change in the UI.
+	Tier    string      `json:"tier,omitempty"`
+	Tools   []string    `json:"tools,omitempty"`
+	MaxCost float64     `json:"maxCost,omitempty"`
+	Role    string      `json:"role,omitempty"` // sha256 of the role prompt; text in the role_texts table
+	Started time.Time   `json:"started"`
+	Ended   time.Time   `json:"ended"`
+	Usage   agent.Usage `json:"usage"`
+	// Cost sums the replies' prices: the gateway's own figure where it
+	// reported one, else config.json's price. CostKnown is false when some
+	// reply had neither, making Cost a floor. CostSource says which priced
+	// it: gateway, prices or mixed ("" for none).
+	Cost       float64 `json:"cost"`
+	CostKnown  bool    `json:"costKnown"`
+	CostSource string  `json:"costSource,omitempty"`
+	Turns      int     `json:"turns"`
+	Session    string  `json:"session,omitempty"` // malachi session file
+	Log        string  `json:"log"`
+	Outcome    string  `json:"outcome"` // ok, error, aborted
+	Error      string  `json:"error,omitempty"`
 }
 
 // Checks is one command legion ran itself, in the sandbox: the spec's
 // acceptance checks, the repository's gate, or the syntax check.
 type Checks struct {
-	Kind     string    `json:"kind,omitempty"` // "" (acceptance checks), gate, syntax
-	Label    string    `json:"label"`          // baseline, round-N, spec-N
+	Kind  string `json:"kind,omitempty"` // "" (acceptance checks), gate, syntax
+	Label string `json:"label"`          // baseline, round-N, spec-N
+	// Command is what legion ran for a gate or syntax check: project
+	// settings can change between runs.
+	Command  string    `json:"command,omitempty"`
 	At       time.Time `json:"at"`
 	ExitCode int       `json:"exitCode"`
 	Passed   bool      `json:"passed"`
@@ -104,8 +119,13 @@ type Decision struct {
 
 func itemsDir(home string) string { return filepath.Join(home, "items") }
 
-// New creates an item directory for request against repo.
-func New(home, repo, request string) (*Item, error) {
+// DirFor is the directory of item id under home, for callers holding an
+// item that came from legion serve rather than the database.
+func DirFor(home, id string) string { return filepath.Join(itemsDir(home), id) }
+
+// New creates an item for request against repo, in project ("" for none):
+// its record and its directory.
+func New(st *store.Store, project, repo, request string) (*Item, error) {
 	now := time.Now()
 	var b [2]byte
 	_, _ = rand.Read(b[:])
@@ -113,7 +133,7 @@ func New(home, repo, request string) (*Item, error) {
 	if s := slug(request); s != "" {
 		id += "-" + s
 	}
-	it := &Item{ID: id, Repo: repo, Branch: "legion/" + id, Request: request, State: StateNew, Created: now, dir: filepath.Join(itemsDir(home), id)}
+	it := &Item{ID: id, Project: project, Repo: repo, Branch: "legion/" + id, Request: request, State: StateNew, Created: now, st: st, dir: filepath.Join(itemsDir(st.Home), id)}
 	for _, d := range []string{it.SpecDir(), it.ChecksDir(), it.LogDir(), it.ReviewDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -123,70 +143,6 @@ func New(home, repo, request string) (*Item, error) {
 		return nil, err
 	}
 	return it, it.Save()
-}
-
-// Load reads the item whose id is id or starts with it.
-func Load(home, id string) (*Item, error) {
-	ids, err := List(home)
-	if err != nil {
-		return nil, err
-	}
-	var match []string
-	for _, x := range ids {
-		if x == id {
-			match = []string{x}
-			break
-		}
-		if strings.HasPrefix(x, id) {
-			match = append(match, x)
-		}
-	}
-	switch len(match) {
-	case 0:
-		return nil, fmt.Errorf("no item %q", id)
-	case 1:
-	default:
-		return nil, fmt.Errorf("%q matches %d items", id, len(match))
-	}
-	dir := filepath.Join(itemsDir(home), match[0])
-	b, err := os.ReadFile(filepath.Join(dir, "item.json"))
-	if err != nil {
-		return nil, err
-	}
-	it := &Item{dir: dir}
-	return it, json.Unmarshal(b, it)
-}
-
-// List returns item ids, oldest first.
-func List(home string) ([]string, error) {
-	ents, err := os.ReadDir(itemsDir(home))
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, e := range ents {
-		if e.IsDir() {
-			ids = append(ids, e.Name())
-		}
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
-
-func (it *Item) Save() error {
-	it.Updated = time.Now()
-	b, err := json.MarshalIndent(it, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := filepath.Join(it.dir, "item.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(it.dir, "item.json"))
 }
 
 func (it *Item) SetState(s State) error { it.State = s; return it.Save() }

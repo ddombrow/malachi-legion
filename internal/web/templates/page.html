@@ -4,44 +4,96 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>legion</title>
-<link rel="stylesheet" href="/static/app.css">
-<script type="module" src="/static/datastar.js"></script>
+{{template "head-links"}}
 </head>
-<body data-signals="{repo: {{js .DefaultRepo}}, request: '', reason: '', error: ''}"
-      data-init="@get('/events?item={{.ItemID}}')">
-<header class="top">
-  <a href="/" class="brand">legion</a>
-  <span class="agents">{{range .Agents}}<span title="{{.Purpose}}"><b>{{.Name}}</b> {{.Model}}{{if .MaxCost}} ≤${{printf "%.2f" .MaxCost}}{{end}}</span>{{end}}</span>
-</header>
-<p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+<body data-signals="{project: {{js .DefaultProject}}, request: '', reason: '', error: ''}"
+      data-init="@get('/events?item={{.ItemID}}&project={{with .Project}}{{.ID}}{{end}}')">
 <main>
   <aside>
-    <section class="new">
-      <h2>New item</h2>
-      <label>Repository <input data-bind:repo placeholder="~/code/gusto"></label>
-      <label>Request <textarea data-bind:request rows="4" placeholder="What should be built?"></textarea></label>
-      <button data-on:click="@post('/items')" data-attr:disabled="!$request.trim() || !$repo.trim()" data-indicator:creating>
-        <span data-show="!$creating">Start</span><span data-show="$creating" style="display:none">Starting…</span>
-      </button>
-    </section>
+    {{template "sidebar" .Header}}
+    <h2 class="list-head">{{if .Project}}Work orders{{else}}All work orders{{end}}</h2>
     {{template "items" .List}}
   </aside>
   <section class="main">
-    {{if .Detail}}{{template "detail" .Detail}}{{else}}
+    <p class="error" data-show="$error" data-text="$error" style="display:none"></p>
+    {{if .Detail}}{{template "detail" .Detail}}{{else if .Overview}}{{template "overview" .Overview}}{{else}}
+    {{with .Project}}<section class="workorder">
+      <h2>New work order</h2>
+      <p class="in">for <b>{{.Name}}</b> <span class="mono">{{.Repo}}</span></p>
+      <textarea data-bind:request rows="4" placeholder="What should be built?"
+        data-on:keydown="(evt.ctrlKey || evt.metaKey) && evt.key == 'Enter' && $request.trim() && @post('/items')"></textarea>
+      <div class="actions">
+        <span class="hint">It stops for you twice: after the spec, and after the work is verified. Ctrl+Enter starts it.</span>
+        <button class="primary" data-on:click="@post('/items')" data-attr:disabled="!$request.trim()" data-indicator:creating>
+          <span data-show="!$creating">Start</span><span data-show="$creating" style="display:none">Starting…</span>
+        </button>
+      </div>
+    </section>{{end}}
     <div id="detail" class="empty">
-      <p>Pick an item, or start one. Items stop at two checkpoints for you: after the spec, and after the work is verified.</p>
+      <p>{{if .Project}}Pick a work order on the left, or start one above.{{else}}Pick a work order on the left.{{end}}</p>
     </div>{{end}}
   </section>
 </main>
 </body>
 </html>{{end}}
 
+{{define "head-links"}}<link rel="icon" href="/static/legion.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/datastar.js"></script>{{end}}
+
+{{define "icon"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><g fill="var(--panel)"><rect x="4.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="10" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="15.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="4.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="10" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="15.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="4.5" y="15.5" width="4" height="4" rx="1"/><rect x="10" y="15.5" width="4" height="4" rx="1"/><rect x="15.5" y="15.5" width="4" height="4" rx="1"/></g></svg>{{end}}
+
+{{define "sidebar"}}<a href="/" class="brand">{{template "icon"}}<span>legion</span></a>
+<section class="current">
+  <h2>Project</h2>
+  {{if .Projects}}<details class="switch">
+    <summary>{{with .Project}}<b>{{.Name}}</b><span class="mono repo" title="{{.Repo}}">{{.Repo}}</span>{{else}}<b>All projects</b><span class="repo">{{len .Projects}} project{{if gt (len .Projects) 1}}s{{end}}</span>{{end}}</summary>
+    <ul>
+      <li><a href="/" class="{{if not .Project}}active{{end}}">All projects</a></li>
+      {{$cur := .Project}}{{range .Projects}}<li><a href="/?project={{.ID}}" title="{{.Repo}}" class="{{if and $cur (eq $cur.ID .ID)}}active{{end}}">{{.Name}}</a></li>{{end}}
+      <li class="add"><a href="/projects/new">+ New project</a></li>
+    </ul>
+  </details>
+  {{with .Project}}<a href="/projects/{{.ID}}" class="sublink">Project settings</a>
+  <a href="/projects/{{.ID}}/agents" class="sublink{{if eq $.Page "project-agents"}} active{{end}}">Project agents</a>{{end}}
+  {{else}}<p class="hint">No projects yet.</p><a href="/projects/new" class="sublink">+ New project</a>{{end}}
+</section>
+<nav class="side-nav"><a href="/agents" class="{{if eq .Page "agents"}}active{{end}}">Global agent settings</a></nav>{{end}}
+
+{{define "overview"}}<div id="overview" class="overview">
+  <h2>Projects</h2>
+  <div class="cards">
+    {{range .Cards}}<article class="card{{if .Waiting}} needs-you{{end}}">
+      <a class="cover" href="/?project={{.ID}}" aria-label="Open {{.Name}}"></a>
+      <header>
+        <h3>{{.Name}}</h3>
+        <a class="gear" href="/projects/{{.ID}}" title="Project settings">settings</a>
+      </header>
+      <p class="mono repo" title="{{.Repo}}">{{.Repo}}</p>
+      <p class="gate mono">{{if .Gate}}gate: {{.Gate}}{{else}}<span class="warn">no gate</span>{{end}}</p>
+      {{if .Waiting}}<ul class="waiting">{{range $i, $it := .Waiting}}{{if lt $i 3}}<li><a href="/items/{{$it.ID}}"><span class="state s-{{$it.State}}">{{if eq (printf "%s" $it.State) "spec_review"}}spec{{else}}result{{end}}</span> {{title $it.Request}}</a></li>{{end}}{{end}}{{if gt (len .Waiting) 3}}<li class="meta">and {{sub (len .Waiting) 3}} more</li>{{end}}</ul>{{end}}
+      <footer>
+        {{if .Total}}
+          {{with .Waiting}}<span class="n wait"><b>{{len .}}</b> waiting on you</span>{{end}}
+          {{if .Running}}<span class="n run"><b>{{.Running}}</b> running</span>{{end}}
+          {{if .Accepted}}<span class="n ok"><b>{{.Accepted}}</b> accepted</span>{{end}}
+          {{if .Stopped}}<span class="n bad"><b>{{.Stopped}}</b> stopped</span>{{end}}
+          <span class="meta">{{cost .Cost}} · {{ago .Last}}</span>
+        {{else}}<span class="meta">No items yet</span>{{end}}
+      </footer>
+    </article>{{end}}
+    <a class="card add" href="/projects/new"><span>+</span> New project</a>
+  </div>
+  {{if .Orphans}}<p class="meta">{{.Orphans}} item(s) are on repositories with no project; they are in the list on the left.</p>{{end}}
+  <p class="empty">Open a project to start a work order. Each one stops for you twice: after the spec, and after the work is verified.</p>
+</div>{{end}}
+
 {{define "items"}}<ul id="items" class="items">
   {{range .Items}}<li class="{{if eq .ID $.Active}}active{{end}}">
     <a href="/items/{{.ID}}">
       <span class="state s-{{.State}}">{{.State}}</span>
       <span class="title">{{title .Request}}</span>
-      <span class="meta">{{base .Repo}} · {{ago .Updated}}</span>
+      <span class="meta">{{if $.All}}{{.ProjectName}} · {{end}}{{ago .Updated}}</span>
     </a>
   </li>{{else}}<li class="none">No items yet.</li>{{end}}
 </ul>{{end}}
@@ -133,7 +185,7 @@
       {{range $it.Runs}}<tr>
         <td><a href="/items/{{$it.ID}}/file?path={{rel $it .Log}}" target="_blank">{{.Agent}}</a></td>
         <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{.Turns}}</td>
-        <td>{{tokens .Usage.TotalTokens}}</td><td>{{if .CostKnown}}{{cost .Cost}}{{else}}<span class="meta" title="no price configured for this model">?</span>{{end}}</td>
+        <td>{{tokens .Usage.TotalTokens}}</td><td title="{{costSource .}}">{{if .CostKnown}}{{cost .Cost}}{{else if .Cost}}≥ {{cost .Cost}}{{else}}<span class="meta">?</span>{{end}}</td>
         <td>{{dur .Started .Ended}}</td><td class="o-{{.Outcome}}">{{.Outcome}}</td>
       </tr>{{end}}
       {{with .Current}}<tr class="current">
