@@ -7,8 +7,8 @@ github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSs
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/ddombrow/malachi v0.18.0 h1:+oaTZ35MQHNm86BoVfY1E8DvWIGac8e1ebkM1p1mj1Q=
-github.com/ddombrow/malachi v0.18.0/go.mod h1:xGeOuz3erhiGNuQnFMqNLyZgQsHJM8373+uPT5gDSWo=
+github.com/ddombrow/malachi v0.18.1 h1:aoq33QZXs7+KtzWYqw5QXYL7Gz7F95QJHvaAlNZnhEg=
+github.com/ddombrow/malachi v0.18.1/go.mod h1:xGeOuz3erhiGNuQnFMqNLyZgQsHJM8373+uPT5gDSWo=
 github.com/ebitengine/purego v0.9.1 h1:a/k2f2HQU3Pi399RPW1MOaZyhKJL9w/xFpKAg4q1s0A=
 github.com/ebitengine/purego v0.9.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
 github.com/google/brotli/go/cbrotli v0.0.0-20230829110029-ed738e842d2f h1:jopqB+UTSdJGEJT8tEqYyE29zN91fi2827oLET8tl7k=

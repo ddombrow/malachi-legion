@@ -3,7 +3,7 @@ module github.com/ddombrow/malachi-legion
 go 1.27.1
 
 require (
-	github.com/ddombrow/malachi v0.18.0
+	github.com/ddombrow/malachi v0.18.1
 	github.com/starfederation/datastar-go v1.2.2
 	github.com/yuin/goldmark v1.8.7
 	turso.tech/database/tursogo v0.8.4
