@@ -108,9 +108,21 @@ func (l *local) Agents(pid string) ([]registry.Resolved, error) {
 
 func (l *local) Projects() ([]project.Project, error)        { return project.List(l.st) }
 func (l *local) Project(id string) (*project.Project, error) { return project.Load(l.st, id) }
-func (l *local) SaveProject(p *project.Project) error        { return project.Save(l.st, p) }
-func (l *local) Item(id string) (*item.Item, error)          { return item.Load(l.st, id) }
-func (l *local) Close() error                                { return l.st.Close() }
+func (l *local) SaveProject(p *project.Project) error {
+	if err := project.Save(l.st, p); err != nil {
+		return err
+	}
+	// The check runs in the background; Close waits for it.
+	l.r.StartPreflight(p.ID)
+	return nil
+}
+
+func (l *local) Item(id string) (*item.Item, error) { return item.Load(l.st, id) }
+
+func (l *local) Close() error {
+	l.r.WaitPreflights()
+	return l.st.Close()
+}
 
 func (l *local) Items() ([]*item.Item, error) {
 	ids, err := item.List(l.st)

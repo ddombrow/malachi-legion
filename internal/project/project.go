@@ -28,11 +28,32 @@ type Project struct {
 	// Repo is the absolute path of the repository's top level.
 	Repo string `json:"repo"`
 	// How legion checks work here; see config.Repo.
-	Syntax  string    `json:"syntax,omitempty"`
-	Gate    string    `json:"gate,omitempty"`
-	Links   []string  `json:"links,omitempty"`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	Syntax string   `json:"syntax,omitempty"`
+	Gate   string   `json:"gate,omitempty"`
+	Links  []string `json:"links,omitempty"`
+	// Preflight is the latest result of checking the project's HEAD; nil
+	// when none has run. See pipeline.Runner.Preflight.
+	Preflight *Preflight `json:"preflight,omitempty"`
+	Created   time.Time  `json:"created"`
+	Updated   time.Time  `json:"updated"`
+}
+
+// Preflight is a run of a project's syntax check and gate on its latest
+// commit, in a throwaway worktree.
+type Preflight struct {
+	Commit string    `json:"commit,omitempty"`
+	At     time.Time `json:"at"`
+	Passed bool      `json:"passed"`
+	Syntax *Check    `json:"syntax,omitempty"`
+	Gate   *Check    `json:"gate,omitempty"`
+}
+
+// Check is one configured command's result in a preflight.
+type Check struct {
+	Command  string `json:"command,omitempty"`
+	ExitCode int    `json:"exitCode"`
+	Passed   bool   `json:"passed"`
+	Output   string `json:"output,omitempty"`
 }
 
 // Settings are the project's check settings, as the pipeline uses them.
@@ -40,12 +61,12 @@ func (p Project) Settings() config.Repo {
 	return config.Repo{Syntax: p.Syntax, Gate: p.Gate, Links: p.Links}
 }
 
-const columns = `id, name, repo, syntax, gate, links, created, updated`
+const columns = `id, name, repo, syntax, gate, links, preflight, created, updated`
 
 func scan(row interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
-	var links, created, updated string
-	if err := row.Scan(&p.ID, &p.Name, &p.Repo, &p.Syntax, &p.Gate, &links, &created, &updated); err != nil {
+	var links, preflight, created, updated string
+	if err := row.Scan(&p.ID, &p.Name, &p.Repo, &p.Syntax, &p.Gate, &links, &preflight, &created, &updated); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(links), &p.Links); err != nil {
@@ -53,6 +74,12 @@ func scan(row interface{ Scan(...any) error }) (*Project, error) {
 	}
 	if len(p.Links) == 0 {
 		p.Links = nil
+	}
+	if preflight != "" {
+		p.Preflight = &Preflight{}
+		if err := json.Unmarshal([]byte(preflight), p.Preflight); err != nil {
+			return nil, fmt.Errorf("project %s preflight: %w", p.ID, err)
+		}
 	}
 	var err error
 	if p.Created, err = store.ParseTime(created); err != nil {
@@ -141,10 +168,16 @@ func write(st *store.Store, p *Project) error {
 	if err != nil {
 		return err
 	}
-	_, err = st.DB.Exec(`INSERT INTO projects (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	var preflight []byte
+	if p.Preflight != nil {
+		if preflight, err = json.Marshal(p.Preflight); err != nil {
+			return err
+		}
+	}
+	_, err = st.DB.Exec(`INSERT INTO projects (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, repo = excluded.repo, syntax = excluded.syntax,
-			gate = excluded.gate, links = excluded.links, updated = excluded.updated`,
-		p.ID, p.Name, p.Repo, p.Syntax, p.Gate, string(links), store.Time(p.Created), store.Time(p.Updated))
+			gate = excluded.gate, links = excluded.links, preflight = excluded.preflight, updated = excluded.updated`,
+		p.ID, p.Name, p.Repo, p.Syntax, p.Gate, string(links), string(preflight), store.Time(p.Created), store.Time(p.Updated))
 	return err
 }
 

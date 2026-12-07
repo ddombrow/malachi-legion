@@ -60,6 +60,13 @@ pre.err { color: var(--bad); white-space: pre-wrap; }
 details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 summary { cursor: pointer; font-weight: 500; }
 details pre { overflow: auto; max-height: 520px; margin: 8px 0 0; }
+.preflight { margin: 8px 0 14px; }
+.preflight .check { margin-top: 8px; }
+.preflight .check p { margin: 0 0 4px; }
+.preflight pre { overflow: auto; max-height: 360px; margin: 0; }
+.preflight .ok { color: var(--ok); }
+.preflight .bad { color: var(--bad); }
+.card .preflight-failed { color: var(--bad); }
 .checks.pass summary b { color: var(--ok); }
 .checks.fail summary b { color: var(--bad); }
 .warn { color: var(--warn); }

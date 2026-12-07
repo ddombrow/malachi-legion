@@ -227,6 +227,8 @@ var schema = []string{
 		at TEXT NOT NULL,
 		PRIMARY KEY (item, seq)
 	)`,
+	// The project's latest preflight result, JSON; '' means none has run.
+	`ALTER TABLE projects ADD COLUMN preflight TEXT NOT NULL DEFAULT ''`,
 }
 
 // PutRole stores a role prompt's text under its hash, once.
