@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -32,6 +34,13 @@ func TestMain(m *testing.M) {
 			d.Listed = true
 		}
 		return d, nil
+	}
+	providerModels = func(context.Context) []coding.ModelDetails {
+		return []coding.ModelDetails{
+			{Provider: "openrouter", Model: "vendor/chatty", Type: openai.ModelChat},
+			{Provider: "openrouter", Model: "vendor/vectors", Type: openai.ModelEmbedding},
+			{Provider: "opencode-go", Model: "gemini-decision-1", Type: openai.ModelDecision},
+		}
 	}
 	os.Exit(m.Run())
 }
@@ -109,5 +118,32 @@ func TestEmbedderAndTierModels(t *testing.T) {
 		if want == "" && strings.Contains(out, "datastar-patch-signals") || want != "" && !strings.Contains(out, want) {
 			t.Errorf("%s: %s", body, out)
 		}
+	}
+}
+
+// Model fields suggest what the providers serve, of the type the agent or
+// tier runs on.
+func TestModelSuggestions(t *testing.T) {
+	r := pipeline.New(config.Default(), openStore(t, t.TempDir()), nil)
+	p := &project.Project{Name: "Widget", Repo: gitRepo(t)}
+	if err := project.Save(r.Store, p); err != nil {
+		t.Fatal(err)
+	}
+	h := New(context.Background(), r, 1).Handler()
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Body.String()
+	}
+	has := func(page, ref string) bool { return strings.Contains(page, `<option value="`+ref+`">`) }
+	if b := get("/agents/builder"); !has(b, "openrouter/vendor/chatty") || has(b, "openrouter/vendor/vectors") || has(b, "opencode-go/gemini-decision-1") {
+		t.Fatal("builder suggestions")
+	}
+	if e := get("/agents/embedder"); !has(e, "openrouter/vendor/vectors") || has(e, "openrouter/vendor/chatty") {
+		t.Fatal("embedder suggestions")
+	}
+	tiers := get("/projects/" + p.ID + "/agents")
+	if !strings.Contains(tiers, `data-bind:tier_work class="mono" list="models-chat"`) || !strings.Contains(tiers, `<datalist id="models-embedding">`) || !has(tiers, "openrouter/vendor/chatty") {
+		t.Fatal("tier suggestions")
 	}
 }

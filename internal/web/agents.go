@@ -79,10 +79,13 @@ type agentsView struct {
 	Tiers  []tierRow // a project's tier mapping
 	// Signals hold a project's tier form.
 	Signals string
+	// ModelLists are the tier fields' suggestions, by datalist id.
+	ModelLists map[string][]string
 }
 
 type tierRow struct {
 	Name, Global, Own string
+	List              string // the datalist of models of the tier's type
 }
 
 type agentEditView struct {
@@ -221,6 +224,22 @@ func (s *Server) agentsPage(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(v.Tiers, func(i, j int) bool { return v.Tiers[i].Name < v.Tiers[j].Name })
 		b, _ := json.Marshal(sig)
 		v.Signals = string(b)
+		// Each tier's field suggests models of its type.
+		ds := providerModels(r.Context())
+		v.ModelLists = map[string][]string{}
+		for i, t := range v.Tiers {
+			typ := tierModel(t.Name)
+			v.Tiers[i].List = "models-" + typ
+			if _, ok := v.ModelLists[v.Tiers[i].List]; !ok {
+				var named []string
+				for n, m := range s.Runner.Cfg.Models {
+					if tierModel(n) == typ {
+						named = append(named, m)
+					}
+				}
+				v.ModelLists[v.Tiers[i].List] = modelRefs(ds, typ, named...)
+			}
+		}
 	}
 	s.render(w, "agents", v)
 }
@@ -248,24 +267,25 @@ func (s *Server) agentPage(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(v.Tiers, func(i, j int) bool { return v.Tiers[i].Name < v.Tiers[j].Name })
 	v.TierModels = cfg.Models
-	known := map[string]bool{}
-	for _, m := range s.Runner.Cfg.Models {
-		known[m] = true
+	// Suggest what the agent can run on: models of its kind's type that the
+	// providers serve, and the ones legion's configuration names for it.
+	want := kindModel[c.Kind]
+	var named []string
+	for t, m := range s.Runner.Cfg.Models {
+		if tierModel(t) == want {
+			named = append(named, m)
+		}
 	}
-	for _, m := range cfg.Models {
-		known[m] = true
+	for t, m := range cfg.Models {
+		if tierModel(t) == want {
+			named = append(named, m)
+		}
 	}
-	for m := range cfg.Prices {
-		known[m] = true
-	}
-	for m := range known {
-		v.Models = append(v.Models, m)
-	}
+	v.Models = modelRefs(providerModels(r.Context()), want, named...)
 	for m := range cfg.Prices {
 		v.Listed = append(v.Listed, m)
 	}
 	v.Gateways = config.CostReporting()
-	sort.Strings(v.Models)
 	sort.Strings(v.Listed)
 
 	sig := map[string]any{

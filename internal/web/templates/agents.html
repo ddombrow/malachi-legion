@@ -23,9 +23,9 @@
     <p class="hint">Which model serves each tier in this project. Empty follows config.json. Agents with a pinned model are not affected.</p>
     <table class="tier-table">{{range .Tiers}}<tr>
       <th>{{.Name}}</th>
-      <td><input data-bind:tier_{{.Name}} class="mono" list="tier-models" placeholder="{{.Global}}"></td>
+      <td><input data-bind:tier_{{.Name}} class="mono" list="{{.List}}" placeholder="{{.Global}}"></td>
     </tr>{{end}}</table>
-    <datalist id="tier-models">{{range .Tiers}}<option value="{{.Global}}">{{end}}</datalist>
+    {{range $id, $ms := .ModelLists}}<datalist id="{{$id}}">{{range $ms}}<option value="{{.}}">{{end}}</datalist>{{end}}
     <div class="actions"><button class="primary" data-on:click="$error = ''; @post('/projects/{{$proj.ID}}/tiers')">Save tiers</button></div>
   </section>{{end}}
   <div class="cards">
