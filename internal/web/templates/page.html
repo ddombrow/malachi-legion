@@ -91,14 +91,16 @@
 {{define "items"}}<ul id="items" class="items">
   {{range .Items}}<li class="{{if eq .ID $.Active}}active{{end}}">
     <a href="/items/{{.ID}}">
-      <span class="state s-{{.State}}">{{.State}}</span>
+      <span class="state s-{{.State}}">{{.State}}</span>{{if .Error}} <span class="state s-failed">failed</span>{{end}}
       <span class="title">{{title .Request}}</span>
       <span class="meta">{{if $.All}}{{.ProjectName}} · {{end}}{{ago .Updated}}</span>
     </a>
   </li>{{else}}<li class="none">No items yet.</li>{{end}}
 </ul>{{end}}
 
-{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{else if eq $s "failed"}}Failed.{{end}}{{end}}
+{{define "step-name"}}{{$s := printf "%s" .}}{{if eq $s "new"}}Writing the spec{{else if eq $s "building"}}Building{{else if eq $s "verifying"}}Verifying{{else if eq $s "reviewing"}}The final review{{else}}{{$s}}{{end}}{{end}}
+
+{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{end}}{{end}}
 
 {{define "checks"}}{{if .}}<details class="checks {{if .Passed}}pass{{else}}fail{{end}}">
   <summary>{{if .Kind}}{{.Kind}}{{else}}checks{{end}} <b>{{.Label}}</b>: {{if .Passed}}pass{{else}}fail (exit {{.ExitCode}}){{end}}{{if .Tampered}} · <span class="warn">builder changed {{len .Tampered}} check file(s)</span>{{end}}</summary>
@@ -110,18 +112,18 @@
   <div class="head">
     <h1>{{title $it.Request}}</h1>
     <p class="sub">
-      <span class="state s-{{$it.State}}">{{$it.State}}</span>
+      <span class="state s-{{$it.State}}">{{$it.State}}</span>{{if $it.Error}} <span class="state s-failed">failed</span>{{end}}{{if $it.Round}} <span class="meta">round {{$it.Round}}</span>{{end}}
       {{if .Running}}<span class="running">running</span>{{end}}
-      {{template "state-help" $it.State}}
+      {{if $it.Error}}This step failed; retry it or abandon the item.{{else}}{{template "state-help" $it.State}}{{end}}
     </p>
     <p class="sub mono">{{$it.Repo}} · {{$it.Branch}}{{if $it.Base}} from {{short $it.Base}}{{end}} · {{$it.ID}}</p>
     {{if $it.Runs}}<p class="sub">{{tokens $it.Usage.TotalTokens}} tokens · {{itemcost $it}}</p>{{end}}
   </div>
 
-  {{if eq (printf "%s" $it.State) "spec_review" "result_review" "failed"}}
+  {{if or $it.Error (eq (printf "%s" $it.State) "spec_review" "result_review")}}
   <section class="checkpoint">
-    {{if eq (printf "%s" $it.State) "failed"}}
-      <h2>Failed</h2>
+    {{if $it.Error}}
+      <h2>{{template "step-name" $it.State}} failed{{if $it.Round}} in round {{$it.Round}}{{end}}</h2>
       <pre class="err">{{$it.Error}}</pre>
       <textarea data-bind:reason rows="2" placeholder="Optional note for the agent on retry"></textarea>
       <div class="actions">

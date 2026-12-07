@@ -164,7 +164,7 @@ func records(ctx context.Context, b backend, cfg config.Config, home, cmd string
 			return err
 		}
 		for _, it := range its {
-			fmt.Printf("%-14s %-16s %s\n", it.State, orNone(it.Project), it.ID)
+			fmt.Printf("%-21s %-16s %s\n", stateLine(it), orNone(it.Project), it.ID)
 		}
 		return nil
 	case "show":
@@ -175,7 +175,7 @@ func records(ctx context.Context, b backend, cfg config.Config, home, cmd string
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s\n%s · %s\nproject %s  repo %s  branch %s\n%s\n", it.ID, it.State, it.Updated.Format(time.DateTime), orNone(it.Project), it.Repo, it.Branch, item.DirFor(home, it.ID))
+		fmt.Printf("%s\n%s, round %d · %s\nproject %s  repo %s  branch %s\n%s\n", it.ID, stateLine(it), it.Round, it.Updated.Format(time.DateTime), orNone(it.Project), it.Repo, it.Branch, item.DirFor(home, it.ID))
 		for _, r := range it.Runs {
 			fmt.Printf("  %-8s r%d %-30s %3d turns %8d tok  %s\n", r.Agent, r.Round, r.Model, r.Turns, r.Usage.TotalTokens, r.Outcome)
 		}
@@ -213,7 +213,10 @@ func records(ctx context.Context, b backend, cfg config.Config, home, cmd string
 
 func foreground(ctx context.Context, b backend, home string, it *item.Item) error {
 	it, err := b.Run(ctx, it)
-	fmt.Printf("\n%s is %s\n", it.ID, it.State)
+	fmt.Printf("\n%s is %s (round %d)\n", it.ID, it.State, it.Round)
+	if it.Failed() {
+		fmt.Printf("it failed there: %s\nthen: legion revise %s [note] to retry that step, or legion reject %s\n", it.Error, it.ID, it.ID)
+	}
 	if it.Waiting() {
 		fmt.Printf("review in %s, then: legion approve|revise|reject %s [reason]\n", item.DirFor(home, it.ID), it.ID)
 	}
@@ -338,3 +341,11 @@ type stringList []string
 
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+// stateLine is the item's state, marked when its step failed.
+func stateLine(it *item.Item) string {
+	if it.Failed() {
+		return string(it.State) + " (failed)"
+	}
+	return string(it.State)
+}

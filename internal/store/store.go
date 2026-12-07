@@ -213,6 +213,20 @@ var schema = []string{
 		PRIMARY KEY (project, tier)
 	)`,
 	`ALTER TABLE runs ADD COLUMN cost_source TEXT NOT NULL DEFAULT ''`,
+	// The pipeline's state machine: the item's build round, and every move
+	// it made. Items from before it get their round from pipeline.Migrate.
+	`ALTER TABLE items ADD COLUMN round INTEGER NOT NULL DEFAULT 0`,
+	`CREATE TABLE transitions (
+		item TEXT NOT NULL,
+		seq INTEGER NOT NULL,
+		from_state TEXT NOT NULL,
+		to_state TEXT NOT NULL,
+		event TEXT NOT NULL,
+		round INTEGER NOT NULL,
+		note TEXT NOT NULL DEFAULT '',
+		at TEXT NOT NULL,
+		PRIMARY KEY (item, seq)
+	)`,
 }
 
 // PutRole stores a role prompt's text under its hash, once.

@@ -65,8 +65,8 @@ func List(st *store.Store) ([]string, error) {
 func load(st *store.Store, id string) (*Item, error) {
 	it := &Item{st: st, dir: filepath.Join(itemsDir(st.Home), id)}
 	var created, updated string
-	err := st.DB.QueryRow(`SELECT id, project, repo, base, branch, request, state, created, updated, error, feedback, spec_attempts, spec_problem
-		FROM items WHERE id = ?`, id).Scan(&it.ID, &it.Project, &it.Repo, &it.Base, &it.Branch, &it.Request, &it.State, &created, &updated, &it.Error, &it.Feedback, &it.SpecAttempts, &it.SpecProblem)
+	err := st.DB.QueryRow(`SELECT id, project, repo, base, branch, request, state, round, created, updated, error, feedback, spec_attempts, spec_problem
+		FROM items WHERE id = ?`, id).Scan(&it.ID, &it.Project, &it.Repo, &it.Base, &it.Branch, &it.Request, &it.State, &it.Round, &created, &updated, &it.Error, &it.Feedback, &it.SpecAttempts, &it.SpecProblem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("no item %q", id)
 	}
@@ -140,6 +140,21 @@ func load(st *store.Store, id string) (*Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	err = each(st, `SELECT from_state, to_state, event, round, note, at FROM transitions WHERE item = ? ORDER BY seq`, id, func(rows *sql.Rows) error {
+		var t Transition
+		var at string
+		if err := rows.Scan(&t.From, &t.To, &t.Event, &t.Round, &t.Note, &at); err != nil {
+			return err
+		}
+		if err := times(&t.At, at); err != nil {
+			return err
+		}
+		it.Transitions = append(it.Transitions, t)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return it, nil
 }
 
@@ -150,18 +165,18 @@ func (it *Item) Save() error {
 }
 
 func (it *Item) write(tx *sql.Tx) error {
-	_, err := tx.Exec(`INSERT INTO items (id, project, repo, base, branch, request, state, created, updated, error, feedback, spec_attempts, spec_problem)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.Exec(`INSERT INTO items (id, project, repo, base, branch, request, state, round, created, updated, error, feedback, spec_attempts, spec_problem)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET project = excluded.project, repo = excluded.repo, base = excluded.base, branch = excluded.branch,
-			request = excluded.request, state = excluded.state, created = excluded.created, updated = excluded.updated, error = excluded.error,
+			request = excluded.request, state = excluded.state, round = excluded.round, created = excluded.created, updated = excluded.updated, error = excluded.error,
 			feedback = excluded.feedback, spec_attempts = excluded.spec_attempts, spec_problem = excluded.spec_problem`,
-		it.ID, it.Project, it.Repo, it.Base, it.Branch, it.Request, string(it.State), store.Time(it.Created), store.Time(it.Updated),
+		it.ID, it.Project, it.Repo, it.Base, it.Branch, it.Request, string(it.State), it.Round, store.Time(it.Created), store.Time(it.Updated),
 		it.Error, it.Feedback, it.SpecAttempts, it.SpecProblem)
 	if err != nil {
 		return err
 	}
 	// Runs, checks and decisions are rewritten whole: a handful per item.
-	for _, t := range []string{"runs", "checks", "decisions"} {
+	for _, t := range []string{"runs", "checks", "decisions", "transitions"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE item = ?`, it.ID); err != nil {
 			return err
 		}
@@ -194,6 +209,12 @@ func (it *Item) write(tx *sql.Tx) error {
 	for i, d := range it.Decisions {
 		if _, err := tx.Exec(`INSERT INTO decisions (item, seq, checkpoint, round, decision, reason, override, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ID, i, d.Checkpoint, d.Round, d.Decision, d.Reason, d.Override, store.Time(d.At)); err != nil {
+			return err
+		}
+	}
+	for i, t := range it.Transitions {
+		if _, err := tx.Exec(`INSERT INTO transitions (item, seq, from_state, to_state, event, round, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.ID, i, string(t.From), string(t.To), t.Event, t.Round, t.Note, store.Time(t.At)); err != nil {
 			return err
 		}
 	}

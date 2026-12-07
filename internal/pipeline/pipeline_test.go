@@ -112,7 +112,7 @@ func TestChecksAndDecisions(t *testing.T) {
 		t.Fatalf("diff = %q, %v", diff, err)
 	}
 
-	it.State = item.StateResultReview
+	it.State, it.Round = item.StateResultReview, 1 // as the machine leaves it after round 1
 	if err := r.Decide(it, Revise, ""); err == nil {
 		t.Fatal("revise without a reason was accepted")
 	}
@@ -286,7 +286,7 @@ func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
 	write(t, filepath.Join(it.LogDir(), "builder-1-report.md"), "Did it.\n\nCommit: Make b.txt say two\n")
 	it.Runs = append(it.Runs, item.Run{Agent: "builder", Round: 1})
 	it.Checks = append(it.Checks, item.Checks{Label: "round-1", Passed: false, Output: "review/x.txt"})
-	it.State = item.StateResultReview
+	it.State, it.Round = item.StateResultReview, 1 // as the machine leaves it after round 1
 
 	if err := r.Decide(it, Approve, ""); err == nil || !strings.Contains(err.Error(), "needs a reason") {
 		t.Fatalf("accepting failing work without a reason: %v", err)
@@ -402,9 +402,9 @@ func TestAgentSettingsApplyLive(t *testing.T) {
 	}
 }
 
-// A spec run that wrote a spec and then failed is retried as the spec
-// step, never straight into building: the spec still needs checking and a
-// human's approval.
+// A failed step is retried as that step, in the same round: a spec run
+// that failed after writing its spec goes back to the spec step, never
+// straight into building.
 func TestRetryAfterFailedSpecRun(t *testing.T) {
 	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
 	it, err := r.Create(gitRepo(t), "x")
@@ -413,21 +413,17 @@ func TestRetryAfterFailedSpecRun(t *testing.T) {
 	}
 	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nx\n")
 	it.Runs = append(it.Runs, item.Run{Agent: "spec", Round: 1, Outcome: "error", Error: "HTTP 429"})
-	it.State = item.StateFailed
+	if err := r.fire(it, EvFail, "HTTP 429"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Decide(it, Approve, ""); err == nil {
+		t.Fatal("approved a failed step")
+	}
 	if err := r.Decide(it, Revise, ""); err != nil {
 		t.Fatal(err)
 	}
-	if it.State != item.StateNew {
-		t.Fatalf("retried into %s, want new", it.State)
-	}
-	// Once the spec is approved, a failure later retries that later step.
-	it.Decisions = append(it.Decisions, item.Decision{Checkpoint: "spec", Decision: Approve})
-	it.State = item.StateFailed
-	if err := r.Decide(it, Revise, ""); err != nil {
-		t.Fatal(err)
-	}
-	if it.State != item.StateBuilding {
-		t.Fatalf("retried into %s, want building", it.State)
+	if it.State != item.StateNew || it.Failed() || it.Round != 0 {
+		t.Fatalf("retried into %s round %d (failed %v), want new round 0", it.State, it.Round, it.Failed())
 	}
 }
 

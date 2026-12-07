@@ -64,8 +64,11 @@ func TestPagesRender(t *testing.T) {
 	}
 	it.Checks = []item.Checks{{Label: "baseline", Output: "review/checks-baseline.txt"}, {Label: "round-1", Passed: true, Output: "review/checks-round-1.txt", Tampered: []string{"a_test.go"}}}
 	it.Decisions = []item.Decision{{Checkpoint: "spec", Decision: "approve", At: time.Now()}}
-	for _, st := range []item.State{item.StateNew, item.StateSpecReview, item.StateBuilding, item.StateReviewing, item.StateResultReview, item.StateFailed, item.StateAccepted} {
-		it.State = st
+	for _, st := range []item.State{item.StateNew, item.StateSpecReview, item.StateBuilding, item.StateReviewing, item.StateResultReview, item.StateBuilding + "!", item.StateAccepted} {
+		it.State, it.Error, it.Round = st, "", 1
+		if strings.HasSuffix(string(st), "!") { // a failed step
+			it.State, it.Error = item.State(strings.TrimSuffix(string(st), "!")), "HTTP 429"
+		}
 		if err := it.Save(); err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +79,11 @@ func TestPagesRender(t *testing.T) {
 		if strings.Contains(body, "<script>x</script>") {
 			t.Fatalf("%s: raw HTML from the spec was rendered", st)
 		}
+		if it.Error != "" && (!strings.Contains(body, "Building failed in round 1") || !strings.Contains(body, "HTTP 429") || !strings.Contains(body, ">Retry<")) {
+			t.Fatalf("failed step not offered for retry: %s", body)
+		}
 	}
+	it.Error = ""
 	if body := get("/items/" + it.ID); !strings.Contains(body, "≥ $0.500") {
 		t.Fatal("partial cost not shown")
 	}
@@ -199,7 +206,8 @@ func TestProjectWizard(t *testing.T) {
 	if body := get("/"); !strings.Contains(body, `id="overview"`) || !strings.Contains(body, "<b>1</b> running") || !strings.Contains(body, "on repositories with no project") {
 		t.Fatalf("overview: %s", body)
 	}
-	if err := mine.SetState(item.StateSpecReview); err != nil {
+	mine.State = item.StateSpecReview
+	if err := mine.Save(); err != nil {
 		t.Fatal(err)
 	}
 	if body := get("/"); !strings.Contains(body, "needs-you") || !strings.Contains(body, "<b>1</b> waiting on you") {

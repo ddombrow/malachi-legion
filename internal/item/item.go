@@ -30,25 +30,35 @@ const (
 	StateResultReview State = "result_review" // waiting on a human
 	StateAccepted     State = "accepted"
 	StateRejected     State = "rejected"
-	StateFailed       State = "failed"
+	// StateFailed is only in records from before the state machine: a
+	// failure is now a flag (Error) on the step that failed.
+	StateFailed State = "failed"
 )
 
 type Item struct {
 	ID string `json:"id"`
 	// Project is the id of the project the item was created in; empty for
 	// items from before projects, which go by Repo.
-	Project   string     `json:"project,omitempty"`
-	Repo      string     `json:"repo"`
-	Base      string     `json:"base"`   // commit the worktree started from
-	Branch    string     `json:"branch"` // legion/<id>
-	Request   string     `json:"request"`
-	State     State      `json:"state"`
+	Project string `json:"project,omitempty"`
+	Repo    string `json:"repo"`
+	Base    string `json:"base"`   // commit the worktree started from
+	Branch  string `json:"branch"` // legion/<id>
+	Request string `json:"request"`
+	State   State  `json:"state"`
+	// Round is the build round the item is in: 0 until a human approves
+	// the spec, and one more each time the work goes back to the builder.
+	// Only the pipeline's state machine changes it, with State.
+	Round     int        `json:"round"`
 	Created   time.Time  `json:"created"`
 	Updated   time.Time  `json:"updated"`
 	Runs      []Run      `json:"runs"`
 	Checks    []Checks   `json:"checks"`
 	Decisions []Decision `json:"decisions"`
-	Error     string     `json:"error,omitempty"`
+	// Transitions are every change of State, Round or failure, in order:
+	// the path the item took.
+	Transitions []Transition `json:"transitions"`
+	// Error is set when the step in State failed; retrying clears it.
+	Error string `json:"error,omitempty"`
 	// Feedback is waiting for the next spec or builder run: a human's
 	// revision request or the verifier's findings.
 	Feedback string `json:"feedback,omitempty"`
@@ -117,6 +127,17 @@ type Decision struct {
 	At       time.Time `json:"at"`
 }
 
+// Transition is one move of the pipeline's state machine.
+type Transition struct {
+	From  State  `json:"from"`
+	To    State  `json:"to"`
+	Event string `json:"event"`
+	Round int    `json:"round"` // after the move
+	// Note is the error for a failure, the reason for a retry.
+	Note string    `json:"note,omitempty"`
+	At   time.Time `json:"at"`
+}
+
 func itemsDir(home string) string { return filepath.Join(home, "items") }
 
 // DirFor is the directory of item id under home, for callers holding an
@@ -143,14 +164,6 @@ func New(st *store.Store, project, repo, request string) (*Item, error) {
 		return nil, err
 	}
 	return it, it.Save()
-}
-
-func (it *Item) SetState(s State) error { it.State = s; return it.Save() }
-
-func (it *Item) Fail(err error) error {
-	it.State, it.Error = StateFailed, err.Error()
-	_ = it.Save()
-	return err
 }
 
 func (it *Item) Decide(d Decision) error {
@@ -182,10 +195,13 @@ func (it *Item) Waiting() bool {
 	return it.State == StateSpecReview || it.State == StateResultReview
 }
 
-// Done reports whether the item has finished, one way or another.
+// Done reports whether the item has finished: accepted or rejected.
 func (it *Item) Done() bool {
-	return it.State == StateAccepted || it.State == StateRejected || it.State == StateFailed
+	return it.State == StateAccepted || it.State == StateRejected
 }
+
+// Failed reports whether the step in State failed and waits for a retry.
+func (it *Item) Failed() bool { return it.Error != "" }
 
 // Latest returns the most recent run of the given kind ("" for acceptance
 // checks), or nil.
@@ -196,17 +212,6 @@ func (it *Item) Latest(kind string) *Checks {
 		}
 	}
 	return nil
-}
-
-// Round is the number of builder runs so far.
-func (it *Item) Round() int {
-	n := 0
-	for _, r := range it.Runs {
-		if r.Agent == "builder" {
-			n++
-		}
-	}
-	return n
 }
 
 // Path returns a path inside the item directory.

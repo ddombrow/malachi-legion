@@ -162,7 +162,7 @@ func (s *Server) apiFollow(w http.ResponseWriter, r *http.Request) {
 	}
 	settled := func() bool {
 		it, err := item.Load(s.Runner.Store, id)
-		return err != nil || ((it.Waiting() || it.Done()) && !s.Runner.Running(id))
+		return err != nil || ((it.Waiting() || it.Done() || it.Failed()) && !s.Runner.Running(id))
 	}
 	flush()
 	// A little grace: an item just decided on may not have started yet.

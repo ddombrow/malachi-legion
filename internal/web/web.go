@@ -72,7 +72,7 @@ func New(ctx context.Context, r *pipeline.Runner, maxParallel int) *Server {
 func (s *Server) Resume() {
 	ids, _ := item.List(s.Runner.Store)
 	for _, id := range ids {
-		if it, err := item.Load(s.Runner.Store, id); err == nil && !it.Waiting() && !it.Done() {
+		if it, err := item.Load(s.Runner.Store, id); err == nil && !it.Waiting() && !it.Done() && !it.Failed() {
 			s.advance(it)
 		}
 	}
@@ -340,7 +340,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 
 // advance runs the item in the background, at most MaxParallel at once.
 func (s *Server) advance(it *item.Item) {
-	if it.Waiting() || it.Done() || s.Runner.Running(it.ID) {
+	if it.Waiting() || it.Done() || it.Failed() || s.Runner.Running(it.ID) {
 		return
 	}
 	go func() {
@@ -467,6 +467,8 @@ func (s *Server) overview() *overview {
 		switch {
 		case it.Waiting():
 			c.Waiting = append(c.Waiting, it)
+		case it.Failed():
+			c.Stopped++
 		case it.State == item.StateAccepted:
 			c.Accepted++
 		case it.Done():
@@ -549,7 +551,7 @@ func (s *Server) detail(id string) (*detailView, error) {
 		d.Current = &run
 	}
 	d.Ready, d.Problems = s.Runner.Readiness(it)
-	if round := it.Round(); round > 0 {
+	if round := it.Round; round > 0 {
 		d.Verdict = pipeline.ReadVerdict(it, round)
 		d.Review = pipeline.ReadReview(it, round)
 		d.Diff, d.DiffCut = readDiff(filepath.Join(it.ReviewDir(), fmt.Sprintf("diff-%d.patch", round)), 1500)

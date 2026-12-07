@@ -81,6 +81,10 @@ func openStore(cfg config.Config, home string) (*store.Store, error) {
 	} else if n > 0 {
 		fmt.Fprintf(os.Stderr, "legion: imported %d item(s) into %s\n", n, store.Path(home))
 	}
+	if _, err := pipeline.Migrate(st); err != nil {
+		st.Close()
+		return nil, fmt.Errorf("moving items onto the state machine: %w", err)
+	}
 	return st, nil
 }
 

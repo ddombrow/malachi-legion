@@ -130,7 +130,7 @@ func (r *Runner) Advance(ctx context.Context, it *item.Item) error {
 		r.changed(it)
 	}()
 
-	for !it.Waiting() && !it.Done() {
+	for !it.Waiting() && !it.Done() && !it.Failed() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -155,7 +155,10 @@ func (r *Runner) Advance(ctx context.Context, it *item.Item) error {
 				return ctx.Err()
 			}
 			r.log(it, "failed: "+err.Error())
-			return it.Fail(err)
+			if ferr := r.fire(it, EvFail, err.Error()); ferr != nil {
+				return errors.Join(err, ferr)
+			}
+			return err
 		}
 		r.changed(it)
 	}
@@ -169,11 +172,28 @@ const (
 	Reject  = "reject" // abandon the item
 )
 
-// Decide records a human decision on an item waiting at a checkpoint and
-// moves it on. It does not run anything; call Advance after.
+// Decide records a human decision on an item waiting at a checkpoint, or
+// on a failed step, and moves it on. It does not run anything; call
+// Advance after.
 func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 	if r.Running(it.ID) {
 		return ErrBusy
+	}
+	reason = strings.TrimSpace(reason)
+	if it.Failed() {
+		switch decision {
+		case Revise:
+			return r.retry(it, reason)
+		case Reject:
+			if err := r.fire(it, EvReject, reason); err != nil {
+				return err
+			}
+			r.log(it, "failure: reject")
+			err := it.Decide(item.Decision{Checkpoint: "failure", Round: it.Round, Decision: Reject, Reason: reason})
+			r.changed(it)
+			return err
+		}
+		return fmt.Errorf("a failed item can only be retried (revise) or rejected")
 	}
 	var checkpoint string
 	switch it.State {
@@ -181,52 +201,43 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 		checkpoint = "spec"
 	case item.StateResultReview:
 		checkpoint = "result"
-	case item.StateFailed:
-		// A failed item can be retried from where it stopped.
-		if decision != Revise {
-			break
-		}
-		return r.retry(it, reason)
 	default:
 		return fmt.Errorf("item is %s, not waiting for a decision", it.State)
 	}
-	if checkpoint == "" {
-		return fmt.Errorf("a failed item can only be revised (retried) or rejected")
-	}
-	if decision == Revise && strings.TrimSpace(reason) == "" {
+	if decision == Revise && reason == "" {
 		return errors.New("a revision needs a reason: it is what the agent is told")
 	}
-	d := item.Decision{Checkpoint: checkpoint, Round: it.Round(), Decision: decision, Reason: strings.TrimSpace(reason)}
+	// The decision belongs to the round it was made in.
+	d := item.Decision{Checkpoint: checkpoint, Round: it.Round, Decision: decision, Reason: reason}
 	if checkpoint == "spec" {
 		// A human has looked: legion's own spec retries start over.
 		it.SpecAttempts = 0
 	}
+	var ev Trigger
 	switch decision {
 	case Approve:
-		if checkpoint == "spec" {
-			it.State = item.StateBuilding
-			break
-		}
-		if ok, problems := r.Readiness(it); !ok {
-			if d.Reason == "" {
-				return fmt.Errorf("the work has not passed (%s); accepting it anyway needs a reason", strings.Join(problems, "; "))
+		ev = EvApprove
+		if checkpoint == "result" {
+			if ok, problems := r.Readiness(it); !ok {
+				if d.Reason == "" {
+					return fmt.Errorf("the work has not passed (%s); accepting it anyway needs a reason", strings.Join(problems, "; "))
+				}
+				d.Override = true
 			}
-			d.Override = true
-		}
-		if err := r.accept(it, d); err != nil {
-			return err
+			if err := r.accept(it, d); err != nil {
+				return err
+			}
 		}
 	case Revise:
+		ev = EvRevise
 		it.Feedback = "A human reviewer asked for changes:\n\n" + d.Reason
-		if checkpoint == "spec" {
-			it.State = item.StateNew
-		} else {
-			it.State = item.StateBuilding
-		}
 	case Reject:
-		it.State = item.StateRejected
+		ev = EvReject
 	default:
 		return fmt.Errorf("unknown decision %q", decision)
+	}
+	if err := r.fire(it, ev, ""); err != nil {
+		return err
 	}
 	r.log(it, fmt.Sprintf("%s review: %s", checkpoint, decision))
 	err := it.Decide(d)
@@ -234,24 +245,16 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 	return err
 }
 
+// retry runs the failed step again: the same state, the same round.
 func (r *Runner) retry(it *item.Item, reason string) error {
-	// Back to the step that failed. Until a human approves the spec, that
-	// is the spec step, even when a spec was written before the failure.
-	switch {
-	case !specApproved(it):
-		it.State = item.StateNew
-	case it.Round() == 0:
-		it.State = item.StateBuilding
-	case ReadVerdict(it, it.Round()) == nil:
-		it.State = item.StateVerifying
-	default:
-		it.State = item.StateReviewing
-	}
-	it.Error = ""
-	if reason = strings.TrimSpace(reason); reason != "" {
+	if reason != "" {
 		it.Feedback = "A human retried after a failure and said:\n\n" + reason
 	}
-	err := it.Decide(item.Decision{Checkpoint: "failure", Round: it.Round(), Decision: Revise, Reason: reason})
+	if err := r.fire(it, EvRetry, reason); err != nil {
+		return err
+	}
+	r.log(it, fmt.Sprintf("retrying %s (round %d)", it.State, it.Round))
+	err := it.Decide(item.Decision{Checkpoint: "failure", Round: it.Round, Decision: Revise, Reason: reason})
 	r.changed(it)
 	return err
 }
@@ -325,7 +328,7 @@ func (r *Runner) finishSpec(ctx context.Context, it *item.Item, n int) error {
 		if it.SpecAttempts < r.Cfg.MaxSpecAttempts {
 			r.log(it, "spec sent back: its checks are invalid")
 			it.Feedback = "Before showing your spec to the human, legion checked it and found problems. Fix them:\n\n" + problems
-			return it.Save() // still new: the next step re-runs the spec agent
+			return r.fire(it, EvSpecInvalid, "") // still new: the next step re-runs the spec agent
 		}
 		it.SpecProblem = problems
 		r.log(it, "spec still invalid after retries; showing it anyway")
@@ -335,9 +338,8 @@ func (r *Runner) finishSpec(ctx context.Context, it *item.Item, n int) error {
 	if err := r.runChecks(ctx, it, "baseline"); err != nil {
 		return err
 	}
-	it.State = item.StateSpecReview
 	r.log(it, "spec ready for review")
-	return it.Save()
+	return r.fire(it, EvSpecReady, "")
 }
 
 // validateSpec returns what is wrong with the spec's files, or "".
@@ -413,7 +415,7 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	if err != nil {
 		return err
 	}
-	round := it.Round() + 1
+	round := it.Round
 	prompt := fmt.Sprintf(`Implement the spec at %s.
 
 Acceptance checks: run `+"`bash %s`"+` from the repository root (your working directory).
@@ -432,7 +434,7 @@ A scout's notes on the relevant code are in %s.`,
 		Cwd:      it.Worktree(),
 		Readable: append([]string{it.SpecDir(), r.gitDir(it)}, r.linkTargets(it)...),
 		Prompt:   prompt,
-		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d.md", round)),
+		LogPath:  logPath(it, "builder", round),
 	})
 	if err != nil {
 		return err
@@ -440,8 +442,7 @@ A scout's notes on the relevant code are in %s.`,
 	// Its report stays in logs/, which the verifier and reviewer never see.
 	_ = os.WriteFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", round)), []byte(res.Text), 0o644)
 	it.Feedback = ""
-	it.State = item.StateVerifying
-	return it.Save()
+	return r.fire(it, EvBuilt, "")
 }
 
 // Verdict is the verifier's judgement of one round.
@@ -462,7 +463,7 @@ type Verdict struct {
 }
 
 func (r *Runner) verify(ctx context.Context, it *item.Item) error {
-	round := it.Round()
+	round := it.Round
 	label := fmt.Sprintf("round-%d", round)
 	if err := r.runChecks(ctx, it, label); err != nil {
 		return err
@@ -503,7 +504,7 @@ Acceptance checks %s; output: %s`,
 		Cwd:      it.Worktree(),
 		Readable: append([]string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)}, r.linkTargets(it)...),
 		Prompt:   prompt,
-		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("verifier-%d.md", round)),
+		LogPath:  logPath(it, "verifier", round),
 	})
 	if err != nil {
 		return err
@@ -515,24 +516,24 @@ Acceptance checks %s; output: %s`,
 
 	// Broken checks are the spec's to fix; more builder rounds cannot help.
 	if v.ChecksDefective {
-		if it.SpecAttempts < r.Cfg.MaxSpecAttempts {
+		if specAttemptsLeft(r, it) {
 			r.log(it, "the verifier found the checks defective; back to the spec agent")
 			it.Feedback = fmt.Sprintf("While verifying build round %d, the verifier found your acceptance checks themselves defective. Fix the checks (and the spec, if it is wrong); the builder's work so far stays in the worktree.\n\nVerifier: %s\n%s", round, v.Summary, findings(v))
-			it.State = item.StateNew
-			return it.Save()
+		} else {
+			r.log(it, "the verifier found the checks defective, and spec retries are used up; result ready for review")
 		}
-		r.log(it, "the verifier found the checks defective, and spec retries are used up")
+		return r.fire(it, EvChecksDefective, "")
 	}
 
-	pass := chk.Passed && len(chk.Tampered) == 0 && gatePass && v.Verdict == "pass"
-	switch {
-	case pass && r.Cfg.FinalReview:
-		it.State = item.StateReviewing
-		return it.Save()
-	case pass, round >= r.Cfg.MaxBuildRounds, v.ChecksDefective:
-		it.State = item.StateResultReview
-		r.log(it, "result ready for review")
-		return it.Save()
+	if chk.Passed && len(chk.Tampered) == 0 && gatePass && v.Verdict == "pass" {
+		if !finalReview(r, it) {
+			r.log(it, "result ready for review")
+		}
+		return r.fire(it, EvVerifyPassed, "")
+	}
+	if !roundsLeft(r, it) {
+		r.log(it, "rounds used up; result ready for review")
+		return r.fire(it, EvVerifyFailed, "")
 	}
 	// Another round, automatically: the human is asked only once the work
 	// passes or the rounds run out.
@@ -546,14 +547,13 @@ Acceptance checks %s; output: %s`,
 	}
 	fmt.Fprintf(&fb, "\nVerifier: %s\n%s", v.Summary, findings(v))
 	it.Feedback = fb.String()
-	it.State = item.StateBuilding
-	return it.Save()
+	return r.fire(it, EvVerifyFailed, "")
 }
 
 // review is the strong model's final pass, once everything else passed: it
 // judges the work against the original request, not just the spec.
 func (r *Runner) review(ctx context.Context, it *item.Item) error {
-	round := it.Round()
+	round := it.Round
 	a, model, err := r.agent(it, "reviewer")
 	if err != nil {
 		return err
@@ -579,27 +579,29 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 		Cwd:      it.Worktree(),
 		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)},
 		Prompt:   prompt,
-		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("reviewer-%d.md", round)),
+		LogPath:  logPath(it, "reviewer", round),
 	})
 	if err != nil {
 		return err
 	}
 	v := saveVerdict(it, "review", round, res.Answer, "reviewer")
 	r.log(it, fmt.Sprintf("final review of round %d: %s", round, v.Verdict))
-	if v.Verdict == "pass" || round >= r.Cfg.MaxBuildRounds {
-		it.State = item.StateResultReview
+	if v.Verdict == "pass" {
 		r.log(it, "result ready for review")
-		return it.Save()
+		return r.fire(it, EvReviewPassed, "")
 	}
-	it.Feedback = fmt.Sprintf("The work passed its checks, but the final reviewer, who compared it with the human's original request, did not accept it.\n\nReviewer: %s\n%s", v.Summary, findings(v))
-	it.State = item.StateBuilding
-	return it.Save()
+	if roundsLeft(r, it) {
+		it.Feedback = fmt.Sprintf("The work passed its checks, but the final reviewer, who compared it with the human's original request, did not accept it.\n\nReviewer: %s\n%s", v.Summary, findings(v))
+	} else {
+		r.log(it, "rounds used up; result ready for review")
+	}
+	return r.fire(it, EvReviewFailed, "")
 }
 
 // Readiness reports whether the latest round passed everything legion
 // checks, and if not, what did not.
 func (r *Runner) Readiness(it *item.Item) (ok bool, problems []string) {
-	round := it.Round()
+	round := it.Round
 	if c := it.Latest(""); c == nil || !c.Passed {
 		problems = append(problems, "acceptance checks fail")
 	} else if len(c.Tampered) > 0 {
@@ -631,7 +633,6 @@ func (r *Runner) accept(it *item.Item, d item.Decision) error {
 	if out, err := git(it.Worktree(), "commit", "-q", "--allow-empty", "-m", msg); err != nil {
 		return fmt.Errorf("commit: %v: %s", err, out)
 	}
-	it.State = item.StateAccepted
 	return nil
 }
 
@@ -642,7 +643,7 @@ var commitLine = regexp.MustCompile(`(?m)^\s*\**Commit:?\**:?\s*(.+?)\s*$`)
 func (r *Runner) commitMessage(it *item.Item, d item.Decision) string {
 	goal := specGoal(filepath.Join(it.SpecDir(), "SPEC.md"))
 	var subject string
-	if b, err := os.ReadFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", it.Round()))); err == nil {
+	if b, err := os.ReadFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", it.Round))); err == nil {
 		if m := commitLine.FindAllStringSubmatch(string(b), -1); len(m) > 0 {
 			subject = strings.Trim(m[len(m)-1][1], "`*\"' ")
 		}
@@ -725,7 +726,7 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 
 func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) error {
 	r.log(it, "running checks ("+label+")")
-	r.setCurrent(it, item.Run{Agent: "checks", Round: it.Round(), Started: time.Now()})
+	r.setCurrent(it, item.Run{Agent: "checks", Round: it.Round, Started: time.Now()})
 	defer r.clearCurrent(it)
 	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout())
 	if err != nil {
@@ -770,7 +771,7 @@ func (r *Runner) runGate(ctx context.Context, it *item.Item, label string) (*ite
 // records it; command is how the record shows it.
 func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, command, name string, args ...string) (*item.Checks, error) {
 	r.log(it, fmt.Sprintf("running %s (%s)", kind, label))
-	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round(), Started: time.Now()})
+	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round, Started: time.Now()})
 	defer r.clearCurrent(it)
 	code, output, err := checks.Exec(ctx, it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout(), name, args...)
 	if err != nil {
@@ -1102,4 +1103,14 @@ func lastRun(it *item.Item, agent string) *item.Run {
 		}
 	}
 	return nil
+}
+
+// logPath is the transcript file for agent's run in round: name-N.md, or
+// name-N-try2.md and on for a retried run, so no attempt's log is lost.
+func logPath(it *item.Item, agent string, round int) string {
+	p := filepath.Join(it.LogDir(), fmt.Sprintf("%s-%d.md", agent, round))
+	for n := 2; exists(p); n++ {
+		p = filepath.Join(it.LogDir(), fmt.Sprintf("%s-%d-try%d.md", agent, round, n))
+	}
+	return p
 }
