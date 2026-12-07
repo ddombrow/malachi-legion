@@ -213,6 +213,8 @@ var schema = []string{
 		PRIMARY KEY (project, tier)
 	)`,
 	`ALTER TABLE runs ADD COLUMN cost_source TEXT NOT NULL DEFAULT ''`,
+	// The project's latest preflight result, JSON; '' means none has run.
+	`ALTER TABLE projects ADD COLUMN preflight TEXT NOT NULL DEFAULT ''`,
 }
 
 // PutRole stores a role prompt's text under its hash, once.

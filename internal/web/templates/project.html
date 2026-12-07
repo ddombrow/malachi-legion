@@ -15,6 +15,7 @@
   {{if .Editing}}
   <h1>{{.Editing.Name}}</h1>
   <p class="sub">Changes apply to the next check legion runs, in items already under way too. Models and agents for this project: <a href="/projects/{{.Editing.ID}}/agents">project agents</a>.</p>
+  {{template "preflight" .Pre}}
   {{else}}
   <h1>New project</h1>
   <ol class="steps">
@@ -52,6 +53,7 @@
     </label>
     <div class="actions">
       {{if not .Editing}}<button data-on:click="$step = 1">Back</button>{{end}}
+      {{if .Editing}}<button data-on:click="$error = ''; @post('/projects/{{.Editing.ID}}/preflight')" data-indicator:checking>Check this project</button>{{end}}
       <button class="primary" data-on:click="$error = ''; @post('/projects')" data-attr:disabled="!$name.trim() || !$repo.trim()" data-indicator:saving>
         {{if .Editing}}Save{{else}}Create project{{end}}
       </button>

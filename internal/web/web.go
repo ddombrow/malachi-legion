@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /projects/{pid}", s.projectPage)
 	mux.HandleFunc("POST /projects/inspect", s.inspect)
 	mux.HandleFunc("POST /projects", s.saveProject)
+	mux.HandleFunc("POST /projects/{pid}/preflight", s.preflightProject)
 	mux.HandleFunc("GET /agents", s.agentsPage)
 	mux.HandleFunc("GET /agents/{name}", s.agentPage)
 	mux.HandleFunc("POST /agents/{name}", s.saveAgent)
@@ -133,6 +134,18 @@ type pageView struct {
 	List     listView
 	Detail   *detailView
 	Overview *overview // the project cards, on the page for all projects
+	Pre      preflightView
+}
+
+// preflightView is the project's last preflight and whether one is running.
+type preflightView struct {
+	Pf       *project.Preflight
+	Checking bool
+}
+
+// preflightOf is the view of a project's preflight as the pages show it.
+func (s *Server) preflightOf(p *project.Project) preflightView {
+	return preflightView{Pf: p.Preflight, Checking: s.Runner.Checking(p.ID)}
 }
 
 // header is what every page's sidebar shows: the project in view and the
@@ -196,6 +209,9 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	if v.Detail == nil && v.Project == nil {
 		v.Overview = s.overview()
 	}
+	if v.Project != nil {
+		v.Pre = s.preflightOf(v.Project)
+	}
 	s.render(w, "page", v)
 }
 
@@ -222,6 +238,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			if pid == "" {
 				return s.patch(sse, "overview", s.overview())
+			}
+			// A background preflight of this project has finished or started.
+			if p, err := project.Load(s.Runner.Store, pid); err == nil {
+				return s.patch(sse, "preflight", s.preflightOf(p))
 			}
 			return nil
 		}
@@ -623,6 +643,13 @@ func lastLines(path string, n int) []string {
 func tail(path string, n int) string { return strings.Join(lastLines(path, n), "\n") }
 
 var funcs = template.FuncMap{
+	"dict": func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[fmt.Sprint(kv[i])] = kv[i+1]
+		}
+		return m
+	},
 	"title": func(s string) string {
 		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 		if r := []rune(s); len(r) > 80 {

@@ -55,10 +55,18 @@ type Runner struct {
 	mu      sync.Mutex
 	running map[string]bool
 	current map[string]item.Run // what each running item is doing now
+
+	// Preflights: one lock per project, so two runs for one project do not
+	// race over its record; checking counts the runs in progress per project.
+	preflightMu    sync.Mutex
+	preflightLocks map[string]*sync.Mutex
+	checking       map[string]int
+	preflightWG    sync.WaitGroup
 }
 
 func New(cfg config.Config, st *store.Store, notify func(Event)) *Runner {
-	return &Runner{Cfg: cfg, Store: st, Notify: notify, running: map[string]bool{}, current: map[string]item.Run{}}
+	return &Runner{Cfg: cfg, Store: st, Notify: notify, running: map[string]bool{}, current: map[string]item.Run{},
+		preflightLocks: map[string]*sync.Mutex{}, checking: map[string]int{}}
 }
 
 // Current returns what the item is doing right now, as a run whose Outcome
@@ -288,7 +296,7 @@ The scout's brief (also in brief.md):
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: n,
 		Cwd:      it.SpecDir(),
-		Readable: []string{it.Worktree(), r.gitDir(it)},
+		Readable: []string{it.Worktree(), r.gitDir(it.Repo)},
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("spec-%d.md", n)),
 	})
@@ -373,7 +381,7 @@ func (r *Runner) scout(ctx context.Context, it *item.Item) (string, error) {
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: 1,
 		Cwd:      it.Worktree(),
-		Readable: []string{r.gitDir(it)},
+		Readable: []string{r.gitDir(it.Repo)},
 		Prompt:   "Brief the spec agent for this request:\n\n" + it.Request,
 		LogPath:  filepath.Join(it.LogDir(), "scout-1.md"),
 	})
@@ -415,7 +423,7 @@ A scout's notes on the relevant code are in %s.`,
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
 		Cwd:      it.Worktree(),
-		Readable: append([]string{it.SpecDir(), r.gitDir(it)}, r.linkTargets(it)...),
+		Readable: append([]string{it.SpecDir(), r.gitDir(it.Repo)}, r.linkTargets(it)...),
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d.md", round)),
 	})
@@ -486,7 +494,7 @@ Acceptance checks %s; output: %s`,
 		Agent: a, Model: model, Round: round,
 		Answer:   verdictAnswer(false),
 		Cwd:      it.Worktree(),
-		Readable: append([]string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)}, r.linkTargets(it)...),
+		Readable: append([]string{it.SpecDir(), it.ReviewDir(), r.gitDir(it.Repo)}, r.linkTargets(it)...),
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("verifier-%d.md", round)),
 	})
@@ -562,7 +570,7 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 		Agent: a, Model: model, Round: round,
 		Answer:   verdictAnswer(true),
 		Cwd:      it.Worktree(),
-		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it)},
+		Readable: []string{it.SpecDir(), it.ReviewDir(), r.gitDir(it.Repo)},
 		Prompt:   prompt,
 		LogPath:  filepath.Join(it.LogDir(), fmt.Sprintf("reviewer-%d.md", round)),
 	})
@@ -712,7 +720,7 @@ func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) err
 	r.log(it, "running checks ("+label+")")
 	r.setCurrent(it, item.Run{Agent: "checks", Round: it.Round(), Started: time.Now()})
 	defer r.clearCurrent(it)
-	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout())
+	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout())
 	if err != nil {
 		return fmt.Errorf("checks: %w", err)
 	}
@@ -757,7 +765,7 @@ func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, com
 	r.log(it, fmt.Sprintf("running %s (%s)", kind, label))
 	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round(), Started: time.Now()})
 	defer r.clearCurrent(it)
-	code, output, err := checks.Exec(ctx, it.Worktree(), append([]string{r.gitDir(it)}, r.linkTargets(it)...), r.timeout(), name, args...)
+	code, output, err := checks.Exec(ctx, it.Worktree(), append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout(), name, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", kind, err)
 	}
@@ -855,7 +863,8 @@ func (r *Runner) diff(it *item.Item) ([]byte, error) {
 
 // gitDir is the main repository's .git, which the worktree's git commands
 // read (and which agents may only read).
-func (r *Runner) gitDir(it *item.Item) string { return filepath.Join(it.Repo, ".git") }
+// gitDir is the repository's git directory, which sandboxed runs may read.
+func (r *Runner) gitDir(repo string) string { return filepath.Join(repo, ".git") }
 
 func (r *Runner) log(it *item.Item, line string) {
 	f, err := os.OpenFile(filepath.Join(it.Dir(), "activity.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)

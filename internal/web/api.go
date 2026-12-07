@@ -74,6 +74,10 @@ func (s *Server) apiSaveProject(w http.ResponseWriter, r *http.Request) {
 		var old *project.Project
 		if old, err = project.Load(s.Runner.Store, p.ID); err == nil {
 			p.Created = old.Created
+			if p.Preflight == nil {
+				// Keep the last result until this save's preflight replaces it.
+				p.Preflight = old.Preflight
+			}
 		}
 	}
 	if err == nil {
@@ -81,6 +85,8 @@ func (s *Server) apiSaveProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		s.hub.publish(pipeline.Event{Changed: true})
+		// The check runs in the background; the save returns the last result.
+		s.Runner.StartPreflight(p.ID)
 	}
 	reply(w, &p, err)
 }

@@ -17,7 +17,7 @@
   <section class="main">
     <p class="error" data-show="$error" data-text="$error" style="display:none"></p>
     {{if .Detail}}{{template "detail" .Detail}}{{else if .Overview}}{{template "overview" .Overview}}{{else}}
-    {{with .Project}}<section class="workorder">
+    {{with .Project}}{{template "preflight" $.Pre}}<section class="workorder">
       <h2>New work order</h2>
       <p class="in">for <b>{{.Name}}</b> <span class="mono">{{.Repo}}</span></p>
       <textarea data-bind:request rows="4" placeholder="What should be built?"
@@ -71,6 +71,7 @@
       </header>
       <p class="mono repo" title="{{.Repo}}">{{.Repo}}</p>
       <p class="gate mono">{{if .Gate}}gate: {{.Gate}}{{else}}<span class="warn">no gate</span>{{end}}</p>
+      {{if .Preflight}}{{if not .Preflight.Passed}}<p class="warn preflight-failed">preflight failed</p>{{end}}{{end}}
       {{if .Waiting}}<ul class="waiting">{{range $i, $it := .Waiting}}{{if lt $i 3}}<li><a href="/items/{{$it.ID}}"><span class="state s-{{$it.State}}">{{if eq (printf "%s" $it.State) "spec_review"}}spec{{else}}result{{end}}</span> {{title $it.Request}}</a></li>{{end}}{{end}}{{if gt (len .Waiting) 3}}<li class="meta">and {{sub (len .Waiting) 3}} more</li>{{end}}</ul>{{end}}
       <footer>
         {{if .Total}}
@@ -99,6 +100,20 @@
 </ul>{{end}}
 
 {{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{else if eq $s "failed"}}Failed.{{end}}{{end}}
+
+{{define "preflight"}}<div id="preflight" class="preflight">
+  {{if .Checking}}<p class="hint">checking…</p>{{end}}
+  {{with .Pf}}
+    {{with .Syntax}}{{template "preflight-check" dict "Name" "syntax" "Check" .}}{{end}}
+    {{with .Gate}}{{template "preflight-check" dict "Name" "gate" "Check" .}}{{end}}
+    <p class="meta">Checked {{ago .At}} at {{if .Commit}}{{short .Commit}}{{end}}: {{if .Passed}}<span class="ok">passed</span>{{else}}<span class="bad">failed</span>{{end}}</p>
+  {{else}}{{if not .Checking}}<p class="hint">Not checked yet.</p>{{end}}{{end}}
+</div>{{end}}
+
+{{define "preflight-check"}}<div class="check {{if .Check.Passed}}pass{{else}}fail{{end}}">
+  <p><b>{{.Name}}</b> {{if .Check.Passed}}<span class="ok">pass</span>{{else}}<span class="bad">fail</span>{{end}} <span class="mono">{{.Check.Command}}</span>{{if not .Check.Passed}} <span class="meta">exit {{.Check.ExitCode}}</span>{{end}}</p>
+  {{if .Check.Output}}<pre>{{.Check.Output}}</pre>{{end}}
+</div>{{end}}
 
 {{define "checks"}}{{if .}}<details class="checks {{if .Passed}}pass{{else}}fail{{end}}">
   <summary>{{if .Kind}}{{.Kind}}{{else}}checks{{end}} <b>{{.Label}}</b>: {{if .Passed}}pass{{else}}fail (exit {{.ExitCode}}){{end}}{{if .Tampered}} · <span class="warn">builder changed {{len .Tampered}} check file(s)</span>{{end}}</summary>
