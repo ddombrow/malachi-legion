@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ddombrow/malachi/coding"
@@ -103,19 +104,36 @@ func Files(checksDir string) []string {
 	return out
 }
 
+// ToolReadable are directories outside a project that its own builds and
+// tests read, which the sandbox would otherwise hide: the Turso driver's
+// cache, where it unpacks the database library it loads (legion's own
+// tests need it). They are readable only: a command that could replace
+// that library would be running code in legion, which loads it too. Only
+// those that exist are listed.
+func ToolReadable() []string {
+	var out []string
+	if cache, err := os.UserCacheDir(); err == nil {
+		dir := filepath.Join(cache, "turso-go")
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
 // Exec runs a command in dir under malachi's sandbox, as a session there
-// would have it (the user's sandbox settings included), with the sandbox
-// on, no network but a private loopback (so tests can serve on localhost),
-// reads also in readable, and the small environment malachi gives its own
-// commands plus Go's build settings, so no API keys. A non-zero exit is a
-// result, not an error.
+// would have it (the user's sandbox settings included), with the sandbox on,
+// no network but a private loopback (so tests can serve on localhost), reads
+// also in readable and ToolReadable, and the small environment malachi gives
+// its own commands plus Go's build settings, so no API keys. A non-zero exit
+// is a result, not an error.
 func Exec(ctx context.Context, dir string, readable []string, timeout time.Duration, name string, args ...string) (exitCode int, output []byte, err error) {
 	res, err := coding.RunCommand(ctx, coding.CommandOptions{
 		Cwd:      dir,
 		Sandbox:  "on",
 		Network:  "off",
 		Loopback: "on",
-		Readable: readable,
+		Readable: append(slices.Clone(readable), ToolReadable()...),
 		Env:      []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOTOOLCHAIN", "GOFLAGS"},
 		Timeout:  timeout,
 	}, name, args...)

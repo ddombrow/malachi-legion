@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/coding"
 
+	"github.com/ddombrow/malachi-legion/internal/checks"
 	"github.com/ddombrow/malachi-legion/internal/item"
 	"github.com/ddombrow/malachi-legion/internal/registry"
 )
@@ -100,7 +102,9 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	}
 	defer sess.Close()
 	run.Session = sess.Path()
-	for _, dir := range s.Readable {
+	// The tools' own directories too, so the agent can run the tests the
+	// checks run.
+	for _, dir := range append(slices.Clone(s.Readable), checks.ToolReadable()...) {
 		// Readable already is success: the sandbox let the agent read it
 		// without being asked.
 		if _, err := sess.AddReadableRoot(dir); err != nil && !errors.Is(err, coding.ErrReadableAlready) {
