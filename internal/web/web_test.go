@@ -84,6 +84,20 @@ func TestPagesRender(t *testing.T) {
 		}
 	}
 	it.Error = ""
+	// At spec review, the baseline's failure is read for the human.
+	write(t, filepath.Join(it.ChecksDir(), "files", "x", "new_test.go"), "package x\n")
+	write(t, it.Path("review/checks-baseline.txt"), "vet: x/new_test.go:4:2: undefined: Widget\n")
+	it.State = item.StateSpecReview
+	if err := it.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("/items/" + it.ID); !strings.Contains(body, "fail before the build, as they should") || !strings.Contains(body, "<code>Widget</code>") {
+		t.Fatalf("baseline not explained: %s", body)
+	}
+	write(t, it.Path("review/checks-baseline.txt"), "x/new_test.go:1:9: expected 'package', found pakage\n")
+	if body := get("/items/" + it.ID); !strings.Contains(body, "do not compile, and building will not fix that") || !strings.Contains(body, "found pakage") {
+		t.Fatalf("broken checks not flagged: %s", body)
+	}
 	if body := get("/items/" + it.ID); !strings.Contains(body, "≥ $0.500") {
 		t.Fatal("partial cost not shown")
 	}
@@ -564,4 +578,14 @@ func extractSignals(t *testing.T, page string) map[string]any {
 		t.Fatal(err)
 	}
 	return m
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

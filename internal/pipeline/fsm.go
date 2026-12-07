@@ -93,7 +93,7 @@ var transitions = func() []transition {
 	return t
 }()
 
-// fire makes the move ev leads to from it's state, records it, and saves
+// fire makes the move ev leads to from its state, records it, and saves
 // the item. note is the error for EvFail, the reason for EvRetry. A move
 // the table does not have is an error, and changes nothing.
 func (r *Runner) fire(it *item.Item, ev Trigger, note string) error {

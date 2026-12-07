@@ -107,6 +107,15 @@
   <pre>{{.Tail}}</pre>
 </details>{{end}}{{end}}
 
+{{define "baseline"}}{{$v := .Verdict}}<div class="baseline {{if eq $v "expected" "fails"}}ok{{else}}problem{{end}}">
+  {{if eq $v "expected"}}<b>The checks fail before the build, as they should:</b> they use what the builder is to add, which does not exist yet: {{range $i, $n := .Missing}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}. Check that these are the names the spec asks for.
+  {{else if eq $v "fails"}}<b>The checks fail before the build, as they should,</b> with no compile errors. Check that the failures are the new tests'.
+  {{else if eq $v "passes"}}<b>The checks already pass before the build,</b> so they may not test anything new.
+  {{else}}<b>The checks do not compile, and building will not fix that:</b>{{if .Missing}} besides using what the builder is to add ({{range $i, $n := .Missing}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}),{{end}} they have these errors. Revise.
+    <pre>{{range .Broken}}{{.}}
+{{end}}</pre>{{end}}
+</div>{{end}}
+
 {{define "detail"}}<div id="detail">
   {{$it := .Item}}
   <div class="head">
@@ -133,6 +142,7 @@
     {{else}}
       <h2>{{if eq (printf "%s" $it.State) "spec_review"}}Approve the spec?{{else}}Accept the work?{{end}}</h2>
       {{if and (eq (printf "%s" $it.State) "spec_review") $it.SpecProblem}}<div class="problem"><b>legion still finds the checks invalid</b> after {{$it.SpecAttempts}} attempts. Building against them will fail; revise unless you know better.<pre>{{$it.SpecProblem}}</pre></div>{{end}}
+      {{if and (eq (printf "%s" $it.State) "spec_review") .BaselineSays}}{{template "baseline" .BaselineSays}}{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") (not .Ready)}}<div class="problem"><b>This has not passed:</b> {{range $i, $p := .Problems}}{{if $i}}; {{end}}{{$p}}{{end}}. Accepting anyway needs a reason, which goes into the commit message.</div>{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") .Review .Review.Questions}}<div class="questions"><b>The final reviewer asks you:</b><ul>{{range .Review.Questions}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
       <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks. Revise sends your note back to the spec agent.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>

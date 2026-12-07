@@ -502,11 +502,13 @@ type detailView struct {
 	Summary    template.HTML
 	CheckFiles []string
 	Baseline   *checkView
-	Latest     *checkView
-	Verdict    *pipeline.Verdict
-	Diff       []diffLine
-	DiffCut    int
-	Activity   []string
+	// BaselineSays is what the baseline's failure means: expected or not.
+	BaselineSays *pipeline.Baseline
+	Latest       *checkView
+	Verdict      *pipeline.Verdict
+	Diff         []diffLine
+	DiffCut      int
+	Activity     []string
 }
 
 type checkView struct {
@@ -546,6 +548,7 @@ func (s *Server) detail(id string) (*detailView, error) {
 			d.Latest = c
 		}
 	}
+	d.BaselineSays = pipeline.ReadBaseline(it)
 	d.GateCmd = s.Runner.Settings(it).Gate
 	if run, ok := s.Runner.Current(it.ID); ok {
 		d.Current = &run
