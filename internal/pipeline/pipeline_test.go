@@ -401,3 +401,63 @@ func TestAgentSettingsApplyLive(t *testing.T) {
 		t.Fatalf("legacy item in gusto's repo on %s", m)
 	}
 }
+
+// A spec run that wrote a spec and then failed is retried as the spec
+// step, never straight into building: the spec still needs checking and a
+// human's approval.
+func TestRetryAfterFailedSpecRun(t *testing.T) {
+	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
+	it, err := r.Create(gitRepo(t), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nx\n")
+	it.Runs = append(it.Runs, item.Run{Agent: "spec", Round: 1, Outcome: "error", Error: "HTTP 429"})
+	it.State = item.StateFailed
+	if err := r.Decide(it, Revise, ""); err != nil {
+		t.Fatal(err)
+	}
+	if it.State != item.StateNew {
+		t.Fatalf("retried into %s, want new", it.State)
+	}
+	// Once the spec is approved, a failure later retries that later step.
+	it.Decisions = append(it.Decisions, item.Decision{Checkpoint: "spec", Decision: Approve})
+	it.State = item.StateFailed
+	if err := r.Decide(it, Revise, ""); err != nil {
+		t.Fatal(err)
+	}
+	if it.State != item.StateBuilding {
+		t.Fatalf("retried into %s, want building", it.State)
+	}
+}
+
+// The spec step after such a failure checks the spec that was written
+// instead of paying for the spec agent again.
+func TestWrittenSpecIsCheckedNotRewritten(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
+	r.malachiHome = t.TempDir()
+	r.provider = fake.New() // any model call fails the test's run
+	it, err := r.Create(gitRepo(t), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureWorktree(it); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(it.SpecDir(), "brief.md"), "the brief\n")
+	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nx\n")
+	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "exit 1\n")
+	it.Runs = append(it.Runs, item.Run{Agent: "spec", Round: 1, Outcome: "error", Error: "HTTP 429"})
+	if err := r.specify(context.Background(), it); err != nil {
+		t.Fatal(err)
+	}
+	if it.State != item.StateSpecReview || countRuns(it, "spec") != 1 {
+		t.Fatalf("state %s after %d spec runs", it.State, countRuns(it, "spec"))
+	}
+	if it.Latest("") == nil {
+		t.Fatal("no baseline check run")
+	}
+}

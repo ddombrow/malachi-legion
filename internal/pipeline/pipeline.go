@@ -235,9 +235,10 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 }
 
 func (r *Runner) retry(it *item.Item, reason string) error {
-	// Back to the step that failed: no spec yet means specifying.
+	// Back to the step that failed. Until a human approves the spec, that
+	// is the spec step, even when a spec was written before the failure.
 	switch {
-	case !exists(filepath.Join(it.SpecDir(), "SPEC.md")):
+	case !specApproved(it):
 		it.State = item.StateNew
 	case it.Round() == 0:
 		it.State = item.StateBuilding
@@ -260,6 +261,15 @@ func (r *Runner) retry(it *item.Item, reason string) error {
 func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 	if err := r.ensureWorktree(it); err != nil {
 		return err
+	}
+	// A spec run that wrote its spec and then failed (a usage limit, a
+	// lost connection) need not run again: check what it wrote and show
+	// it. Feedback, a human's or legion's, still sends it back.
+	if it.Feedback == "" && exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
+		if last := lastRun(it, "spec"); last != nil && last.Outcome != "ok" {
+			r.log(it, "the last spec run failed after writing a spec; checking that spec instead of running again")
+			return r.finishSpec(ctx, it, countRuns(it, "spec"))
+		}
 	}
 	brief, err := r.scout(ctx, it)
 	if err != nil {
@@ -298,7 +308,12 @@ The scout's brief (also in brief.md):
 	_ = os.WriteFile(filepath.Join(it.SpecDir(), "summary.md"), []byte(res.Text), 0o644)
 	it.Feedback = ""
 	it.SpecAttempts++
+	return r.finishSpec(ctx, it, n)
+}
 
+// finishSpec checks spec run n's spec and its checks, and hands it to the
+// human.
+func (r *Runner) finishSpec(ctx context.Context, it *item.Item, n int) error {
 	// Nobody should review checks that cannot work. Send them back while
 	// attempts remain; after that, show the human what is still wrong.
 	problems, err := r.validateSpec(ctx, it, n)
@@ -1066,4 +1081,25 @@ func readVerdict(it *item.Item, name string, round int) *Verdict {
 		return nil
 	}
 	return &v
+}
+
+// specApproved reports whether a human approved the spec as it stands:
+// the latest decision on it is an approval.
+func specApproved(it *item.Item) bool {
+	for i := len(it.Decisions) - 1; i >= 0; i-- {
+		if it.Decisions[i].Checkpoint == "spec" {
+			return it.Decisions[i].Decision == Approve
+		}
+	}
+	return false
+}
+
+// lastRun is agent's latest run, or nil.
+func lastRun(it *item.Item, agent string) *item.Run {
+	for i := len(it.Runs) - 1; i >= 0; i-- {
+		if it.Runs[i].Agent == agent {
+			return &it.Runs[i]
+		}
+	}
+	return nil
 }
