@@ -715,6 +715,12 @@ var funcs = template.FuncMap{
 		}
 		return t.Format("Jan 2")
 	},
+	"rfc3339": func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	},
 	"dur": func(a, b time.Time) string {
 		if b.IsZero() {
 			b = time.Now() // still running

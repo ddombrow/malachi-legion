@@ -46,6 +46,7 @@ button.danger { color: var(--bad); }
 .s-failed, .s-rejected { color: var(--bad); }
 .running { font-size: 11px; color: var(--accent); }
 .running::before { content: "●"; margin-right: 4px; animation: pulse 1.2s infinite; }
+.elapsed { font-variant-numeric: tabular-nums; }
 @keyframes pulse { 50% { opacity: .2; } }
 
 #detail > * { margin-bottom: 18px; }
