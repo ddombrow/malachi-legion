@@ -40,7 +40,8 @@
 {{define "head-links"}}<link rel="icon" href="/static/legion.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 <script type="module" src="/static/datastar.js"></script>
-<script src="/static/notify.js" defer></script>{{end}}
+<script src="/static/notify.js" defer></script>
+<script src="/static/timer.js" defer></script>{{end}}
 
 {{define "icon"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><g fill="var(--panel)"><rect x="4.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="10" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="15.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="4.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="10" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="15.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="4.5" y="15.5" width="4" height="4" rx="1"/><rect x="10" y="15.5" width="4" height="4" rx="1"/><rect x="15.5" y="15.5" width="4" height="4" rx="1"/></g></svg>{{end}}
 
@@ -144,7 +145,7 @@
     <h1>{{title $it.Request}}</h1>
     <p class="sub">
       <span class="state s-{{$it.State}}">{{$it.State}}</span>{{if $it.Error}} <span class="state s-failed">failed</span>{{end}}{{if $it.Round}} <span class="meta">round {{$it.Round}}</span>{{end}}
-      {{if .Running}}<span class="running">running</span>{{end}}
+      {{if .Running}}<span class="running">running</span>{{with .Current}}{{if not .Started.IsZero}} <time class="elapsed" datetime="{{rfc3339 .Started}}" data-started="{{rfc3339 .Started}}">{{dur .Started .Ended}}</time>{{end}}{{end}}{{end}}
       {{if $it.Error}}This step failed; retry it or abandon the item.{{else}}{{template "state-help" $it.State}}{{end}}
     </p>
     <p class="sub mono">{{$it.Repo}} · {{$it.Branch}}{{if $it.Base}} from {{short $it.Base}}{{end}} · {{$it.ID}}</p>
@@ -227,7 +228,7 @@
         <td><span class="running">{{.Agent}}</span></td>
         <td>{{.Round}}</td><td class="mono">{{.Model}}</td><td>{{if .Model}}{{.Turns}}{{end}}</td>
         <td>{{if .Model}}{{tokens .Usage.TotalTokens}}{{end}}</td><td>{{if .CostKnown}}{{cost .Cost}}{{end}}</td>
-        <td>{{dur .Started .Ended}}</td><td class="o-running">running</td>
+        <td>{{if not .Started.IsZero}}<time class="elapsed" datetime="{{rfc3339 .Started}}" data-started="{{rfc3339 .Started}}">{{dur .Started .Ended}}</time>{{else}}{{dur .Started .Ended}}{{end}}</td><td class="o-running">running</td>
       </tr>{{end}}
     </table>
   </section>{{end}}
