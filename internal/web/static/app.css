@@ -66,6 +66,11 @@ details pre { overflow: auto; max-height: 520px; margin: 8px 0 0; }
 .preflight pre { overflow: auto; max-height: 360px; margin: 0; }
 .preflight .ok { color: var(--ok); }
 .preflight .bad { color: var(--bad); }
+.preflight details { padding: 6px 12px; }
+.preflight summary .ok, .preflight summary .bad { font-size: 14px; line-height: 1; }
+.preflight details.pass summary b { color: var(--ok); }
+.preflight details.fail summary b { color: var(--bad); }
+.preflight details[open] summary { margin-bottom: 6px; }
 .card .preflight-failed { color: var(--bad); }
 .checks.pass summary b { color: var(--ok); }
 .checks.fail summary b { color: var(--bad); }

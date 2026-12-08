@@ -111,9 +111,11 @@
 {{define "preflight"}}<div id="preflight" class="preflight">
   {{if .Checking}}<p class="hint">checking…</p>{{end}}
   {{with .Pf}}
+  <details class="preflight-result {{if .Passed}}pass{{else}}fail{{end}}"{{if not .Passed}} open{{end}} data-preserve-attr="open">
+    <summary>{{if .Passed}}<span class="ok">✓</span> <b>Preflight passed</b>{{else}}<span class="bad">✗</span> <b>Preflight failed</b>{{end}} <span class="meta">checked {{ago .At}}{{if .Commit}} at {{short .Commit}}{{end}}</span></summary>
     {{with .Syntax}}{{template "preflight-check" dict "Name" "syntax" "Check" .}}{{end}}
     {{with .Gate}}{{template "preflight-check" dict "Name" "gate" "Check" .}}{{end}}
-    <p class="meta">Checked {{ago .At}} at {{if .Commit}}{{short .Commit}}{{end}}: {{if .Passed}}<span class="ok">passed</span>{{else}}<span class="bad">failed</span>{{end}}</p>
+  </details>
   {{else}}{{if not .Checking}}<p class="hint">Not checked yet.</p>{{end}}{{end}}
 </div>{{end}}
 
