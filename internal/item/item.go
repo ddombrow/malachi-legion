@@ -23,6 +23,7 @@ type State string
 
 const (
 	StateNew          State = "new"
+	StateChecking     State = "checking"    // the check writer turns the spec into tests
 	StateSpecReview   State = "spec_review" // waiting on a human
 	StateBuilding     State = "building"
 	StateVerifying    State = "verifying"

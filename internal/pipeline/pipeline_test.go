@@ -77,7 +77,7 @@ func TestChecksAndDecisions(t *testing.T) {
 	write(t, filepath.Join(it.ChecksDir(), "files", "legion_check.txt"), "pristine\n")
 
 	ctx := context.Background()
-	if err := r.runChecks(ctx, it, "baseline"); err != nil {
+	if err := r.runChecks(ctx, it, "baseline", it.Worktree()); err != nil {
 		t.Fatal(err)
 	}
 	if c := it.Checks[0]; c.Passed {
@@ -87,7 +87,7 @@ func TestChecksAndDecisions(t *testing.T) {
 	// The "builder": does the work and tampers with a check file.
 	write(t, filepath.Join(it.Worktree(), "b.txt"), "two\n")
 	write(t, filepath.Join(it.Worktree(), "legion_check.txt"), "weakened\n")
-	if err := r.runChecks(ctx, it, "round-1"); err != nil {
+	if err := r.runChecks(ctx, it, "round-1", it.Worktree()); err != nil {
 		t.Fatal(err)
 	}
 	c := it.Checks[1]
@@ -100,7 +100,7 @@ func TestChecksAndDecisions(t *testing.T) {
 
 	// Sandboxed: the checks cannot write outside the worktree.
 	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "echo x > "+filepath.Join(it.SpecDir(), "pwned")+"\n")
-	if err := r.runChecks(ctx, it, "escape"); err != nil {
+	if err := r.runChecks(ctx, it, "escape", it.Worktree()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(it.SpecDir(), "pwned")); err == nil {
@@ -224,45 +224,6 @@ func homeTemp(t *testing.T) string {
 	return lh
 }
 
-// A spec whose test file does not parse, overwrites a file, or is named
-// after legion never reaches a human unflagged.
-func TestValidateSpec(t *testing.T) {
-	if err := sandbox.Available(); err != nil {
-		t.Skip("no sandbox here:", err)
-	}
-	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
-	it, err := r.Create(goRepo(t), "x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.ensureWorktree(it); err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "## Goal\n\nDo x.\n")
-	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "go test ./...\n")
-	write(t, filepath.Join(it.ChecksDir(), "files", "two_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) { t.Error(\"want\n2\") }\n")
-	write(t, filepath.Join(it.ChecksDir(), "files", "x_test.go"), "package x\n")
-	write(t, filepath.Join(it.ChecksDir(), "files", "legion_test.go"), "package x\n")
-
-	got, err := r.validateSpec(context.Background(), it, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"do not parse", "two_test.go", "replace an existing file", "x_test.go", "named after the factory"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("problems lack %q:\n%s", want, got)
-		}
-	}
-
-	os.Remove(filepath.Join(it.ChecksDir(), "files", "x_test.go"))
-	os.Remove(filepath.Join(it.ChecksDir(), "files", "legion_test.go"))
-	write(t, filepath.Join(it.ChecksDir(), "files", "two_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) { if Two() != 2 { t.Error(\"want\\n2\") } }\n")
-	// Calling what the builder has yet to add is fine: it parses.
-	if got, err := r.validateSpec(context.Background(), it, 2); err != nil || got != "" {
-		t.Fatalf("valid spec: %q, %v", got, err)
-	}
-}
-
 func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
 	lh := homeTemp(t)
 	repo := gitRepo(t)
@@ -309,7 +270,7 @@ func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
 
 // When the verifier says the checks are broken, the item goes back to the
 // spec agent instead of round after round of building.
-func TestDefectiveChecksGoBackToSpec(t *testing.T) {
+func TestDefectiveChecksGoBackToTheirWriter(t *testing.T) {
 	if err := sandbox.Available(); err != nil {
 		t.Skip("no sandbox here:", err)
 	}
@@ -340,7 +301,7 @@ func TestDefectiveChecksGoBackToSpec(t *testing.T) {
 	if err := r.verify(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
-	if it.State != item.StateNew || !strings.Contains(it.Feedback, "raw newline") {
+	if it.State != item.StateChecking || !strings.Contains(it.Feedback, "raw newline") {
 		t.Fatalf("state %s, feedback %q", it.State, it.Feedback)
 	}
 	var agents []string
@@ -427,8 +388,8 @@ func TestRetryAfterFailedSpecRun(t *testing.T) {
 	}
 }
 
-// The spec step after such a failure checks the spec that was written
-// instead of paying for the spec agent again.
+// The spec step after such a failure takes the spec that was written to the
+// check writer instead of paying for the spec agent again.
 func TestWrittenSpecIsCheckedNotRewritten(t *testing.T) {
 	if err := sandbox.Available(); err != nil {
 		t.Skip("no sandbox here:", err)
@@ -450,10 +411,7 @@ func TestWrittenSpecIsCheckedNotRewritten(t *testing.T) {
 	if err := r.specify(context.Background(), it); err != nil {
 		t.Fatal(err)
 	}
-	if it.State != item.StateSpecReview || countRuns(it, "spec") != 1 {
+	if it.State != item.StateChecking || countRuns(it, "spec") != 1 {
 		t.Fatalf("state %s after %d spec runs", it.State, countRuns(it, "spec"))
-	}
-	if it.Latest("") == nil {
-		t.Fatal("no baseline check run")
 	}
 }

@@ -6,7 +6,7 @@ two checkpoints. Proof of concept, built to be used on real repositories
 (first: gusto).
 
 ```text
-request ─► scout ─► spec agent ⇄ spec validation ─► ⏸ you: approve spec
+request ─► scout ─► spec agent ─► check writer ⇄ check validation + baseline ─► ⏸ you: approve spec
         ─► builder ⇄ checks + gate + verifier ─► final review ─► ⏸ you: accept ─► commit on legion/<id>
 ```
 
@@ -31,32 +31,43 @@ repository; merging it is up to you.
 
 ## How it works
 
-- **Registry** (`internal/registry`): scout, spec, builder, verifier,
-  reviewer. The scout (cheap) explores the repository and briefs the spec
-  agent, so the strong model reads a few files instead of searching. The
+- **Registry** (`internal/registry`): scout, spec, checker, builder,
+  verifier, reviewer. The scout (cheap) explores the repository and briefs
+  the spec agent, so the strong model reads a few files instead of
+  searching. The check writer (work tier) turns the spec's acceptance
+  criteria into tests. The
   reviewer (strong) runs once, on work that passed everything else, and
   judges it against the original request; its questions are shown to you. Each names a
   model *tier*, a thinking level and the malachi tools it gets; role prompts
   are in `roles/`. Each runs as an embedded `coding.Session`.
 - **Tiers** (`~/.legion/config.json`): `strong` (scarce; the spec agent),
-  `work` (builder, verifier), `cheap`, `decision` and `embedding` (for the
+  `work` (check writer, builder, verifier), `cheap`, `decision` and `embedding` (for the
   stretch goals). Defaults are in `internal/config`; agents can be
   overridden too: `{"agents": {"verifier": {"tier": "strong"}}}`.
 - **Budgets.** `prices` in config.json (USD per million tokens, by model)
   let legion price every run itself. Each agent has a per-run cap
-  (`maxCost`; scout $0.50, spec $1.50, builder $1.00, verifier $0.50); a run
+  (`maxCost`; scout $0.50, spec $1.50, checker $0.75, builder $1.00,
+  verifier $0.50); a run
   that passes it is stopped before its next model call and the item fails
   with Retry available. Models without a price are not capped.
-- **Checks are the metric.** The spec agent writes `check.sh` and test files.
-  legion runs them itself, in malachi's sandbox with no network, after
+- **Checks are the metric.** The spec agent writes only `SPEC.md`. The
+  check writer turns its acceptance criteria into `check.sh` and test
+  files, in a clean checkout of the base commit where it can run them
+  (sandboxed): it loops until they fail only for want of the work, never
+  on their own setup. legion keeps the new files it leaves there and
+  nothing else. legion runs the checks itself, in malachi's sandbox with no network, after
   restoring the original test files, and records any the builder changed.
   The builder runs them as its checkpoint but cannot make them pass by
   editing them.
-- **The spec is validated before you see it**: its test files must parse
-  (the repo's `syntax` command), be new files, and not be named after
-  legion. Invalid specs go back to the spec agent up to `maxSpecAttempts`
-  times. If the verifier later finds the checks defective, the item goes
-  back to the spec agent rather than round after round of building.
+- **The checks are validated before you see them**: they must only add
+  files, parse (the repo's `syntax` command), not be named after legion,
+  and on the unbuilt code neither already pass nor fail to compile for
+  reasons the work will not fix (the baseline). Invalid checks go back to
+  the check writer, up to `maxCheckAttempts` runs per version of the spec.
+  If the verifier later finds the checks defective, they go back to the
+  check writer, not to the spec agent, rather than round after round of
+  building. A spec without `SPEC.md` goes back to the spec agent up to
+  `maxSpecAttempts` times.
 - **Per-repository settings** (`repos` in config.json):
   `{"~/code/gusto": {"syntax": "gofmt -l -e", "gate": "just ci", "links": ["web/node_modules"]}}`.
   The gate is the repository's own bar, run by legion every round. `links`

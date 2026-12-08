@@ -546,19 +546,22 @@ func (s *Server) overview() *overview {
 }
 
 type detailView struct {
-	Item       *item.Item
-	Running    bool
-	Current    *item.Run // the run in progress, if any
-	Ready      bool      // the latest round passed everything
-	Problems   []string  // what it did not pass
-	Gate       *checkView
-	GateCmd    string
-	Syntax     *checkView
-	Review     *pipeline.Verdict
-	Spec       template.HTML
-	Summary    template.HTML
-	CheckFiles []string
-	Baseline   *checkView
+	Item     *item.Item
+	Running  bool
+	Current  *item.Run // the run in progress, if any
+	Ready    bool      // the latest round passed everything
+	Problems []string  // what it did not pass
+	Gate     *checkView
+	GateCmd  string
+	Syntax   *checkView
+	Review   *pipeline.Verdict
+	Spec     template.HTML
+	Summary  template.HTML
+	// ChecksReport is the check writer's account: which test covers which
+	// criterion, and why it fails today.
+	ChecksReport template.HTML
+	CheckFiles   []string
+	Baseline     *checkView
 	// BaselineSays is what the baseline's failure means: expected or not.
 	BaselineSays *pipeline.Baseline
 	Latest       *checkView
@@ -583,6 +586,7 @@ func (s *Server) detail(id string) (*detailView, error) {
 	d := &detailView{Item: it, Running: s.Runner.Running(it.ID)}
 	d.Spec = markdown(it.Path("spec/SPEC.md"))
 	d.Summary = markdown(it.Path("spec/summary.md"))
+	d.ChecksReport = markdown(it.Path("spec/checks.md"))
 	files := filepath.Join(it.ChecksDir(), "files")
 	_ = filepath.WalkDir(files, func(p string, e fs.DirEntry, err error) error {
 		if err == nil && !e.IsDir() {

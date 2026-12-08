@@ -44,6 +44,10 @@ type Config struct {
 	// MaxSpecAttempts bounds how often legion sends a spec back to the spec
 	// agent on its own (invalid checks) before showing it to a human anyway.
 	MaxSpecAttempts int `json:"maxSpecAttempts"`
+	// MaxCheckAttempts bounds the check writer's runs for one version of
+	// the spec: legion sends invalid checks back, and the verifier
+	// defective ones, until then.
+	MaxCheckAttempts int `json:"maxCheckAttempts"`
 	// FinalReview has the strong-tier reviewer judge work that passed
 	// everything else, against the original request, before a human sees it.
 	FinalReview bool `json:"finalReview"`
@@ -214,6 +218,7 @@ func Default() Config {
 		},
 		MaxBuildRounds:      3,
 		MaxSpecAttempts:     3,
+		MaxCheckAttempts:    3,
 		FinalReview:         true,
 		CheckTimeoutSeconds: 600,
 	}

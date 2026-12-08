@@ -104,9 +104,9 @@
   </li>{{else}}<li class="none">No items yet.</li>{{end}}
 </ul>{{end}}
 
-{{define "step-name"}}{{$s := printf "%s" .}}{{if eq $s "new"}}Writing the spec{{else if eq $s "building"}}Building{{else if eq $s "verifying"}}Verifying{{else if eq $s "reviewing"}}The final review{{else}}{{$s}}{{end}}{{end}}
+{{define "step-name"}}{{$s := printf "%s" .}}{{if eq $s "new"}}Writing the spec{{else if eq $s "checking"}}Writing the checks{{else if eq $s "building"}}Building{{else if eq $s "verifying"}}Verifying{{else if eq $s "reviewing"}}The final review{{else}}{{$s}}{{end}}{{end}}
 
-{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{end}}{{end}}
+{{define "state-help"}}{{$s := printf "%s" .}}{{if eq $s "spec_review"}}Waiting for you to review the spec.{{else if eq $s "result_review"}}Waiting for you to review the result.{{else if eq $s "new"}}Writing the spec.{{else if eq $s "checking"}}Writing and trying the checks.{{else if eq $s "building"}}Building.{{else if eq $s "verifying"}}Verifying.{{else if eq $s "reviewing"}}Final review by the strong model.{{else if eq $s "accepted"}}Accepted and committed.{{else if eq $s "rejected"}}Rejected.{{end}}{{end}}
 
 {{define "preflight"}}<div id="preflight" class="preflight">
   {{if .Checking}}<p class="hint">checking…</p>{{end}}
@@ -163,11 +163,11 @@
       </div>
     {{else}}
       <h2>{{if eq (printf "%s" $it.State) "spec_review"}}Approve the spec?{{else}}Accept the work?{{end}}</h2>
-      {{if and (eq (printf "%s" $it.State) "spec_review") $it.SpecProblem}}<div class="problem"><b>legion still finds the checks invalid</b> after {{$it.SpecAttempts}} attempts. Building against them will fail; revise unless you know better.<pre>{{$it.SpecProblem}}</pre></div>{{end}}
+      {{if and (eq (printf "%s" $it.State) "spec_review") $it.SpecProblem}}<div class="problem"><b>legion still finds the checks invalid</b> after the check writer's attempts. Building against them will fail; revise unless you know better.<pre>{{$it.SpecProblem}}</pre></div>{{end}}
       {{if and (eq (printf "%s" $it.State) "spec_review") .BaselineSays}}{{template "baseline" .BaselineSays}}{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") (not .Ready)}}<div class="problem"><b>This has not passed:</b> {{range $i, $p := .Problems}}{{if $i}}; {{end}}{{$p}}{{end}}. Accepting anyway needs a reason, which goes into the commit message.</div>{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") .Review .Review.Questions}}<div class="questions"><b>The final reviewer asks you:</b><ul>{{range .Review.Questions}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
-      <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks. Revise sends your note back to the spec agent.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>
+      <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks. Revise sends your note to the spec agent, then the check writer.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>
       <textarea data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
       <div class="actions">
         {{if or (eq (printf "%s" $it.State) "spec_review") .Ready}}<button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
@@ -206,6 +206,7 @@
     <summary>spec{{if .CheckFiles}} · {{len .CheckFiles}} check file(s){{end}}</summary>
     {{if .Summary}}<div class="summary">{{.Summary}}</div>{{end}}
     <div class="md">{{.Spec}}</div>
+    {{if .ChecksReport}}<div class="md checks-report">{{.ChecksReport}}</div>{{end}}
     <p class="files">
       <a href="/items/{{$it.ID}}/file?path=spec/checks/check.sh" target="_blank">check.sh</a>
       {{range .CheckFiles}} · <a href="/items/{{$it.ID}}/file?path=spec/checks/files/{{.}}" target="_blank">{{.}}</a>{{end}}

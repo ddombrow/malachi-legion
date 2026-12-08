@@ -20,7 +20,10 @@ Also decide whether the acceptance checks themselves are defective: a
 test file that does not compile for reasons unrelated to the builder's work
 (syntax errors, misuse of existing APIs), or a check that contradicts the
 spec. Then no amount of building can pass, and the checks must go back to
-the spec agent: set `checksDefective` and say what is wrong with them.
+the check writer: set `checksDefective` and say what is wrong with them.
+The check files are the ones in the spec's `checks/files/` directory; the
+builder cannot change them, so a failure inside one of them that is not
+about missing work is the checks' fault, not the builder's.
 Checks that fail because the builder has not done the work yet, or named
 things differently from what the spec requires, are not defective.
 

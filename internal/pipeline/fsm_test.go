@@ -16,13 +16,23 @@ import (
 func machine(t *testing.T, rounds int, finalReview bool) (*Runner, *item.Item) {
 	t.Helper()
 	cfg := config.Default()
-	cfg.MaxBuildRounds, cfg.FinalReview, cfg.MaxSpecAttempts = rounds, finalReview, 2
+	cfg.MaxBuildRounds, cfg.FinalReview, cfg.MaxSpecAttempts, cfg.MaxCheckAttempts = rounds, finalReview, 2, 2
 	r := New(cfg, openStore(t, t.TempDir()), nil)
 	it, err := item.New(r.Store, "", t.TempDir(), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, it
+}
+
+// fireAll fires evs in order.
+func fireAll(r *Runner, it *item.Item, evs ...Trigger) error {
+	for _, ev := range evs {
+		if err := r.fire(it, ev, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type step struct {
@@ -48,7 +58,8 @@ func TestRounds(t *testing.T) {
 	r, it := machine(t, 2, true)
 	walk(t, r, it, []step{
 		{EvSpecInvalid, item.StateNew, 0},
-		{EvSpecReady, item.StateSpecReview, 0},
+		{EvSpecReady, item.StateChecking, 0},
+		{EvChecksReady, item.StateSpecReview, 0},
 		{EvApprove, item.StateBuilding, 1},
 		{EvBuilt, item.StateVerifying, 1},
 		{EvVerifyFailed, item.StateBuilding, 2},
@@ -60,26 +71,40 @@ func TestRounds(t *testing.T) {
 		{EvReviewFailed, item.StateResultReview, 3},
 		{EvApprove, item.StateAccepted, 3},
 	})
-	if len(it.Transitions) != 12 || it.Transitions[2].From != item.StateSpecReview || it.Transitions[2].Event != string(EvApprove) {
+	if len(it.Transitions) != 13 || it.Transitions[3].From != item.StateSpecReview || it.Transitions[3].Event != string(EvApprove) {
 		t.Fatalf("transitions not recorded: %+v", it.Transitions)
 	}
 }
 
+// Checks go back to their writer, not the spec agent: when legion finds
+// them invalid, and when the verifier finds them defective, until the
+// writer's attempts for this spec are used up.
 func TestChecksDefectiveAndNoFinalReview(t *testing.T) {
 	r, it := machine(t, 3, false)
 	walk(t, r, it, []step{
-		{EvSpecReady, item.StateSpecReview, 0},
+		{EvSpecReady, item.StateChecking, 0},
+		{EvChecksInvalid, item.StateChecking, 0}, // attempts left
+		{EvChecksReady, item.StateSpecReview, 0},
 		{EvApprove, item.StateBuilding, 1},
 		{EvBuilt, item.StateVerifying, 1},
-		{EvChecksDefective, item.StateNew, 1}, // spec attempts left
-		{EvSpecReady, item.StateSpecReview, 1},
+		{EvChecksDefective, item.StateChecking, 1},
+		{EvChecksReady, item.StateSpecReview, 1},
 		{EvApprove, item.StateBuilding, 2},
 		{EvBuilt, item.StateVerifying, 2},
 		{EvVerifyPassed, item.StateResultReview, 2}, // no final review
 	})
-	it.SpecAttempts = 2
+
+	it.Runs = []item.Run{{Agent: "spec"}, {Agent: "checker"}, {Agent: "checker"}}
 	it.State = item.StateVerifying // test setup, not the pipeline
 	walk(t, r, it, []step{{EvChecksDefective, item.StateResultReview, 2}})
+	it.State = item.StateChecking
+	walk(t, r, it, []step{{EvChecksInvalid, item.StateSpecReview, 2}}) // shown to the human, flagged
+
+	// A revised spec gives the writer its attempts back.
+	it.Runs = append(it.Runs, item.Run{Agent: "spec"})
+	if !checkAttemptsLeft(r, it) {
+		t.Fatal("no check attempts after a new spec run")
+	}
 }
 
 // A failure stays on its step, in its round; only retry or reject move it,
@@ -87,7 +112,8 @@ func TestChecksDefectiveAndNoFinalReview(t *testing.T) {
 func TestFailureIsAFlag(t *testing.T) {
 	r, it := machine(t, 3, true)
 	walk(t, r, it, []step{
-		{EvSpecReady, item.StateSpecReview, 0},
+		{EvSpecReady, item.StateChecking, 0},
+		{EvChecksReady, item.StateSpecReview, 0},
 		{EvApprove, item.StateBuilding, 1},
 	})
 	if err := r.fire(it, EvFail, "HTTP 429"); err != nil {

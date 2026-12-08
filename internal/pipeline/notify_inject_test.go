@@ -40,7 +40,7 @@ func TestRunNotifyCommandBacktickNotExecuted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.fire(it, EvSpecReady, ""); err != nil {
+	if err := fireAll(r, it, EvSpecReady, EvChecksReady); err != nil {
 		t.Fatal(err)
 	}
 

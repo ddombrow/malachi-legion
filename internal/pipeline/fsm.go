@@ -17,15 +17,17 @@ import (
 type Trigger string
 
 const (
-	EvSpecReady       Trigger = "spec_ready"       // a checked spec, for the human
+	EvSpecReady       Trigger = "spec_ready"       // a spec, for the check writer
 	EvSpecInvalid     Trigger = "spec_invalid"     // legion sends the spec back to its agent
+	EvChecksReady     Trigger = "checks_ready"     // the spec and its checks, for the human
+	EvChecksInvalid   Trigger = "checks_invalid"   // legion sends the checks back to their writer
 	EvApprove         Trigger = "approve"          // a human approves
 	EvRevise          Trigger = "revise"           // a human asks for changes
 	EvReject          Trigger = "reject"           // a human abandons the item
 	EvBuilt           Trigger = "built"            // the builder finished a round
 	EvVerifyPassed    Trigger = "verify_passed"    // checks, gate and verifier pass
 	EvVerifyFailed    Trigger = "verify_failed"    // they do not
-	EvChecksDefective Trigger = "checks_defective" // the verifier blames the checks
+	EvChecksDefective Trigger = "checks_defective" // the verifier blames the checks, so they go back to their writer
 	EvReviewPassed    Trigger = "review_passed"    // the final reviewer passes it
 	EvReviewFailed    Trigger = "review_failed"    // the final reviewer does not
 	EvFail            Trigger = "fail"             // the step could not finish
@@ -43,7 +45,7 @@ type transition struct {
 }
 
 // working are the states legion does work in; a step there can fail.
-var working = []item.State{item.StateNew, item.StateBuilding, item.StateVerifying, item.StateReviewing}
+var working = []item.State{item.StateNew, item.StateChecking, item.StateBuilding, item.StateVerifying, item.StateReviewing}
 
 func roundsLeft(r *Runner, it *item.Item) bool { return it.Round < r.Cfg.MaxBuildRounds }
 
@@ -53,12 +55,33 @@ func specAttemptsLeft(r *Runner, it *item.Item) bool {
 	return it.SpecAttempts < r.Cfg.MaxSpecAttempts
 }
 
+// checkAttemptsLeft: the check writer has had fewer runs than allowed since
+// the spec last changed.
+func checkAttemptsLeft(r *Runner, it *item.Item) bool {
+	return checkAttempts(it) < r.Cfg.MaxCheckAttempts
+}
+
+// checkAttempts counts the check writer's runs since the last spec run.
+func checkAttempts(it *item.Item) int {
+	n := 0
+	for i := len(it.Runs) - 1; i >= 0 && it.Runs[i].Agent != "spec"; i-- {
+		if it.Runs[i].Agent == "checker" {
+			n++
+		}
+	}
+	return n
+}
+
 func failed(_ *Runner, it *item.Item) bool { return it.Failed() }
 
 var transitions = func() []transition {
 	t := []transition{
-		{From: item.StateNew, Event: EvSpecReady, To: item.StateSpecReview},
+		{From: item.StateNew, Event: EvSpecReady, To: item.StateChecking},
 		{From: item.StateNew, Event: EvSpecInvalid, To: item.StateNew},
+
+		{From: item.StateChecking, Event: EvChecksReady, To: item.StateSpecReview},
+		{From: item.StateChecking, Event: EvChecksInvalid, To: item.StateChecking, When: checkAttemptsLeft},
+		{From: item.StateChecking, Event: EvChecksInvalid, To: item.StateSpecReview},
 
 		{From: item.StateSpecReview, Event: EvApprove, To: item.StateBuilding, NewRound: true},
 		{From: item.StateSpecReview, Event: EvRevise, To: item.StateNew},
@@ -70,7 +93,7 @@ var transitions = func() []transition {
 		{From: item.StateVerifying, Event: EvVerifyPassed, To: item.StateResultReview},
 		{From: item.StateVerifying, Event: EvVerifyFailed, To: item.StateBuilding, When: roundsLeft, NewRound: true},
 		{From: item.StateVerifying, Event: EvVerifyFailed, To: item.StateResultReview},
-		{From: item.StateVerifying, Event: EvChecksDefective, To: item.StateNew, When: specAttemptsLeft},
+		{From: item.StateVerifying, Event: EvChecksDefective, To: item.StateChecking, When: checkAttemptsLeft},
 		{From: item.StateVerifying, Event: EvChecksDefective, To: item.StateResultReview},
 
 		{From: item.StateReviewing, Event: EvReviewPassed, To: item.StateResultReview},

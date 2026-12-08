@@ -72,7 +72,8 @@ func TestAttentionTransitions(t *testing.T) {
 	// Non-attention: EvSpecInvalid stays in new.
 	fireExpect(EvSpecInvalid, "", false, "")
 	// Attention #1: entering spec_review.
-	fireExpect(EvSpecReady, "", true, "Spec ready for review")
+	fireExpect(EvSpecReady, "", false, "") // to the check writer
+	fireExpect(EvChecksReady, "", true, "Spec ready for review")
 	// Non-attention: approve -> building (round 1).
 	fireExpect(EvApprove, "", false, "")
 	// Attention #2: failure during building.
@@ -131,7 +132,7 @@ func TestAttentionRejectAndNoFinalReview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.fire(it, EvSpecReady, ""); err != nil {
+	if err := fireAll(r, it, EvSpecReady, EvChecksReady); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Project != "myrepo" {
@@ -140,7 +141,7 @@ func TestAttentionRejectAndNoFinalReview(t *testing.T) {
 	if err := r.fire(it, EvRevise, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.fire(it, EvSpecReady, ""); err != nil {
+	if err := fireAll(r, it, EvSpecReady, EvChecksReady); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.fire(it, EvApprove, ""); err != nil {
@@ -206,7 +207,7 @@ func TestRunNotifyCommandEnvAndInjectionSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.fire(it, EvSpecReady, ""); err != nil {
+	if err := fireAll(r, it, EvSpecReady, EvChecksReady); err != nil {
 		t.Fatal(err)
 	}
 

@@ -147,6 +147,8 @@ func (r *Runner) Advance(ctx context.Context, it *item.Item) error {
 		switch it.State {
 		case item.StateNew:
 			err = r.specify(ctx, it)
+		case item.StateChecking:
+			err = r.writeChecks(ctx, it)
 		case item.StateBuilding:
 			err = r.build(ctx, it)
 		case item.StateVerifying:
@@ -280,7 +282,7 @@ func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 	if it.Feedback == "" && exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
 		if last := lastRun(it, "spec"); last != nil && last.Outcome != "ok" {
 			r.log(it, "the last spec run failed after writing a spec; checking that spec instead of running again")
-			return r.finishSpec(ctx, it, countRuns(it, "spec"))
+			return r.finishSpec(it)
 		}
 	}
 	brief, err := r.scout(ctx, it)
@@ -296,7 +298,7 @@ func (r *Runner) specify(ctx context.Context, it *item.Item) error {
 %s
 
 The repository is checked out read-only at %s (it is a fresh checkout of %s at %s).
-Your working directory is the spec directory: write SPEC.md and checks/ here.
+Your working directory is the spec directory: write SPEC.md here.
 
 The scout's brief (also in brief.md):
 
@@ -320,69 +322,22 @@ The scout's brief (also in brief.md):
 	_ = os.WriteFile(filepath.Join(it.SpecDir(), "summary.md"), []byte(res.Text), 0o644)
 	it.Feedback = ""
 	it.SpecAttempts++
-	return r.finishSpec(ctx, it, n)
+	return r.finishSpec(it)
 }
 
-// finishSpec checks spec run n's spec and its checks, and hands it to the
-// human.
-func (r *Runner) finishSpec(ctx context.Context, it *item.Item, n int) error {
-	// Nobody should review checks that cannot work. Send them back while
-	// attempts remain; after that, show the human what is still wrong.
-	problems, err := r.validateSpec(ctx, it, n)
-	if err != nil {
-		return err
-	}
-	it.SpecProblem = ""
-	if problems != "" {
-		if it.SpecAttempts < r.Cfg.MaxSpecAttempts {
-			r.log(it, "spec sent back: its checks are invalid")
-			it.Feedback = "Before showing your spec to the human, legion checked it and found problems. Fix them:\n\n" + problems
+// finishSpec checks that the spec run wrote a spec, and hands it to the
+// check writer.
+func (r *Runner) finishSpec(it *item.Item) error {
+	if !exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
+		if specAttemptsLeft(r, it) {
+			r.log(it, "spec sent back: there is no SPEC.md")
+			it.Feedback = "You finished without writing SPEC.md. Write it."
 			return r.fire(it, EvSpecInvalid, "") // still new: the next step re-runs the spec agent
 		}
-		it.SpecProblem = problems
-		r.log(it, "spec still invalid after retries; showing it anyway")
+		return errors.New("the spec agent wrote no SPEC.md")
 	}
-
-	// Baseline: the new tests should fail today, the old ones pass.
-	if err := r.runChecks(ctx, it, "baseline"); err != nil {
-		return err
-	}
-	r.log(it, "spec ready for review")
+	r.log(it, "spec written; the check writer is next")
 	return r.fire(it, EvSpecReady, "")
-}
-
-// validateSpec returns what is wrong with the spec's files, or "".
-func (r *Runner) validateSpec(ctx context.Context, it *item.Item, n int) (string, error) {
-	var p []string
-	if !exists(filepath.Join(it.SpecDir(), "SPEC.md")) {
-		p = append(p, "- There is no SPEC.md.")
-	}
-	if !exists(filepath.Join(it.ChecksDir(), "check.sh")) {
-		p = append(p, "- There is no checks/check.sh.")
-	}
-	files := checks.Files(it.ChecksDir())
-	for _, f := range files {
-		if _, err := git(it.Repo, "cat-file", "-e", it.Base+":"+filepath.ToSlash(f)); err == nil {
-			p = append(p, fmt.Sprintf("- checks/files/%s would replace an existing file in the repository. Test files must be new files.", f))
-		}
-		if strings.Contains(strings.ToLower(f), "legion") {
-			p = append(p, fmt.Sprintf("- checks/files/%s is named after the factory. Name test files after what they test, as the project names its tests.", f))
-		}
-	}
-	if syn := r.Settings(it).Syntax; syn != "" && len(files) > 0 {
-		if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
-			return "", err
-		}
-		f := strings.Fields(syn)
-		c, err := r.runCommand(ctx, it, "syntax", fmt.Sprintf("spec-%d", n), syn+" "+strings.Join(files, " "), f[0], append(f[1:], files...)...)
-		if err != nil {
-			return "", err
-		}
-		if !c.Passed {
-			p = append(p, fmt.Sprintf("- The test files do not parse (`%s`):\n\n```\n%s\n```", syn, tail(it.Path(c.Output), 40)))
-		}
-	}
-	return strings.Join(p, "\n"), nil
 }
 
 // scout briefs the spec agent, once per item: revisions reuse the brief.
@@ -474,7 +429,7 @@ type Verdict struct {
 func (r *Runner) verify(ctx context.Context, it *item.Item) error {
 	round := it.Round
 	label := fmt.Sprintf("round-%d", round)
-	if err := r.runChecks(ctx, it, label); err != nil {
+	if err := r.runChecks(ctx, it, label, it.Worktree()); err != nil {
 		return err
 	}
 	chk := *it.Latest("")
@@ -523,13 +478,14 @@ Acceptance checks %s; output: %s`,
 	gatePass := gate == nil || gate.Passed
 	r.log(it, fmt.Sprintf("round %d: checks %s, gate %s, verifier %s", round, passFail(chk.Passed), map[bool]string{true: passFail(gatePass), false: "none"}[gate != nil], v.Verdict))
 
-	// Broken checks are the spec's to fix; more builder rounds cannot help.
+	// Broken checks are their writer's to fix; more builder rounds cannot
+	// help.
 	if v.ChecksDefective {
-		if specAttemptsLeft(r, it) {
-			r.log(it, "the verifier found the checks defective; back to the spec agent")
-			it.Feedback = fmt.Sprintf("While verifying build round %d, the verifier found your acceptance checks themselves defective. Fix the checks (and the spec, if it is wrong); the builder's work so far stays in the worktree.\n\nVerifier: %s\n%s", round, v.Summary, findings(v))
+		if checkAttemptsLeft(r, it) {
+			r.log(it, "the verifier found the checks defective; back to the check writer")
+			it.Feedback = fmt.Sprintf("While verifying build round %d, the verifier found your checks themselves defective. Fix them. The builder's work from that round is at %s, read-only, if you need to see how your checks met it; your working directory is still the unbuilt code.\n\nVerifier: %s\n%s", round, it.Worktree(), v.Summary, findings(v))
 		} else {
-			r.log(it, "the verifier found the checks defective, and spec retries are used up; result ready for review")
+			r.log(it, "the verifier found the checks defective, and the check writer's attempts are used up; result ready for review")
 		}
 		return r.fire(it, EvChecksDefective, "")
 	}
@@ -733,11 +689,13 @@ func (r *Runner) runAgent(ctx context.Context, it *item.Item, s agentrun.Spec) (
 	return res, err
 }
 
-func (r *Runner) runChecks(ctx context.Context, it *item.Item, label string) error {
+// runChecks runs the spec's checks in dir: the item's worktree, or for the
+// baseline the check writer's clean checkout.
+func (r *Runner) runChecks(ctx context.Context, it *item.Item, label, dir string) error {
 	r.log(it, "running checks ("+label+")")
 	r.setCurrent(it, item.Run{Agent: "checks", Round: it.Round, Started: time.Now()})
 	defer r.clearCurrent(it)
-	res, err := checks.Run(ctx, it.ChecksDir(), it.Worktree(), append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout())
+	res, err := checks.Run(ctx, it.ChecksDir(), dir, append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout())
 	if err != nil {
 		return fmt.Errorf("checks: %w", err)
 	}
@@ -773,16 +731,17 @@ func (r *Runner) runGate(ctx context.Context, it *item.Item, label string) (*ite
 	if gate == "" {
 		return nil, nil
 	}
-	return r.runCommand(ctx, it, "gate", label, gate, "bash", "-c", gate)
+	return r.runCommand(ctx, it, it.Worktree(), "gate", label, gate, "bash", "-c", gate)
 }
 
-// runCommand runs a command of legion's own in the worktree, sandboxed, and
-// records it; command is how the record shows it.
-func (r *Runner) runCommand(ctx context.Context, it *item.Item, kind, label, command, name string, args ...string) (*item.Checks, error) {
+// runCommand runs a command of legion's own in dir (the worktree, or the
+// check writer's checkout), sandboxed, and records it; command is how the
+// record shows it.
+func (r *Runner) runCommand(ctx context.Context, it *item.Item, dir, kind, label, command, name string, args ...string) (*item.Checks, error) {
 	r.log(it, fmt.Sprintf("running %s (%s)", kind, label))
 	r.setCurrent(it, item.Run{Agent: kind, Round: it.Round, Started: time.Now()})
 	defer r.clearCurrent(it)
-	code, output, err := checks.Exec(ctx, it.Worktree(), append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout(), name, args...)
+	code, output, err := checks.Exec(ctx, dir, append([]string{r.gitDir(it.Repo)}, r.linkTargets(it)...), r.timeout(), name, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", kind, err)
 	}
@@ -839,8 +798,16 @@ func (r *Runner) ensureWorktree(it *item.Item) error {
 		return fmt.Errorf("worktree: %v: %s", err, out)
 	}
 	r.log(it, "worktree "+it.Branch+" at "+short(it.Base))
+	if err := r.link(it, it.Worktree()); err != nil {
+		return err
+	}
+	return it.Save()
+}
+
+// link links the main checkout's linked directories into the worktree wt.
+func (r *Runner) link(it *item.Item, wt string) error {
 	for _, l := range r.Settings(it).Links {
-		src, dst := filepath.Join(it.Repo, l), filepath.Join(it.Worktree(), l)
+		src, dst := filepath.Join(it.Repo, l), filepath.Join(wt, l)
 		if !exists(src) || exists(dst) {
 			continue
 		}
@@ -851,18 +818,22 @@ func (r *Runner) ensureWorktree(it *item.Item) error {
 			return err
 		}
 	}
-	return it.Save()
+	return nil
 }
 
 // checkGitLink refuses a worktree whose .git is no longer the link git
 // wrote: an agent could replace it with a repository of its own choosing,
 // config and all, for legion's git commands to obey.
-func checkGitLink(it *item.Item) error {
-	b, err := os.ReadFile(filepath.Join(it.Worktree(), ".git"))
+func checkGitLink(it *item.Item) error { return gitLinkOK(it.Worktree(), it.Repo) }
+
+// gitLinkOK checks that the worktree wt's .git is still a link into repo's
+// worktrees.
+func gitLinkOK(wt, repo string) error {
+	b, err := os.ReadFile(filepath.Join(wt, ".git"))
 	if err != nil {
 		return fmt.Errorf("worktree .git: %w", err)
 	}
-	want := "gitdir: " + filepath.Join(it.Repo, ".git", "worktrees") + string(filepath.Separator)
+	want := "gitdir: " + filepath.Join(repo, ".git", "worktrees") + string(filepath.Separator)
 	if !strings.HasPrefix(strings.TrimSpace(string(b)), want) {
 		return errors.New("the worktree's .git link was changed; refusing to run git in it")
 	}

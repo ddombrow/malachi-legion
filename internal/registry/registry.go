@@ -62,13 +62,23 @@ var builtin = []Agent{
 	},
 	{
 		Name:     "spec",
-		Purpose:  "turns a request into SPEC.md and acceptance checks a human approves",
+		Purpose:  "turns a request into SPEC.md, with acceptance criteria the check writer can test",
 		Tier:     config.TierStrong,
 		Thinking: "medium",
 		MaxCost:  1.50,
-		// No bash: it reads the code and writes the spec. legion runs the
-		// checks itself to record the baseline.
+		// No bash: it reads the code and writes the spec. The check writer
+		// turns the spec into tests, and runs them.
 		Tools: []string{"read", "grep", "glob", "write", "edit"},
+	},
+	{
+		Name:     "checker",
+		Purpose:  "turns the spec's acceptance criteria into tests, running them until they fail only for want of the work",
+		Tier:     config.TierWork,
+		Thinking: "medium",
+		MaxCost:  0.75,
+		// bash, sandboxed, in a clean checkout of the base commit: it runs
+		// what it writes. legion keeps only the new files it leaves there.
+		Tools: []string{"read", "grep", "glob", "bash", "edit", "write"},
 	},
 	{
 		Name:     "builder",

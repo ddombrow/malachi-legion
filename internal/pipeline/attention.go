@@ -65,6 +65,8 @@ func stepName(s item.State) string {
 	switch s {
 	case item.StateNew:
 		return "Writing the spec"
+	case item.StateChecking:
+		return "Writing the checks"
 	case item.StateBuilding:
 		return "Building"
 	case item.StateVerifying:
