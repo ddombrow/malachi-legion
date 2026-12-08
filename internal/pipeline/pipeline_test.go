@@ -73,7 +73,8 @@ func TestChecksAndDecisions(t *testing.T) {
 	}
 	// What a spec agent would have written.
 	write(t, filepath.Join(it.SpecDir(), "SPEC.md"), "# spec\n")
-	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "set -e\ntest -f legion_check.txt\ngrep -qx two b.txt\n")
+	// It finds the repository from its own place, as check writers' scripts do.
+	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "set -e\ncd \"$(dirname \"$0\")/..\"\ntest -f legion_check.txt\ngrep -qx two b.txt\n")
 	write(t, filepath.Join(it.ChecksDir(), "files", "legion_check.txt"), "pristine\n")
 
 	ctx := context.Background()
@@ -98,6 +99,18 @@ func TestChecksAndDecisions(t *testing.T) {
 		t.Fatalf("check file not restored: %q", b)
 	}
 
+	// A builder that weakens check.sh itself is caught too, and the real
+	// script is what runs.
+	write(t, filepath.Join(it.Worktree(), ".checks", "check.sh"), "exit 0\n")
+	write(t, filepath.Join(it.Worktree(), "b.txt"), "three\n")
+	if err := r.runChecks(ctx, it, "round-2", it.Worktree()); err != nil {
+		t.Fatal(err)
+	}
+	if c := it.Checks[2]; c.Passed || len(c.Tampered) != 1 || c.Tampered[0] != ".checks/check.sh" {
+		t.Fatalf("round-2 = %+v, want a failure with check.sh tampered", c)
+	}
+	write(t, filepath.Join(it.Worktree(), "b.txt"), "two\n")
+
 	// Sandboxed: the checks cannot write outside the worktree.
 	write(t, filepath.Join(it.ChecksDir(), "check.sh"), "echo x > "+filepath.Join(it.SpecDir(), "pwned")+"\n")
 	if err := r.runChecks(ctx, it, "escape", it.Worktree()); err != nil {
@@ -110,6 +123,9 @@ func TestChecksAndDecisions(t *testing.T) {
 	diff, err := r.diff(it)
 	if err != nil || !strings.Contains(string(diff), "+two") {
 		t.Fatalf("diff = %q, %v", diff, err)
+	}
+	if strings.Contains(string(diff), "check.sh") {
+		t.Fatalf("the installed check.sh is in the diff:\n%s", diff)
 	}
 
 	it.State, it.Round = item.StateResultReview, 1 // as the machine leaves it after round 1

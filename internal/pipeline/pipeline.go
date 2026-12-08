@@ -375,6 +375,9 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
 		return err
 	}
+	if _, err := checks.InstallScript(it.ChecksDir(), it.Worktree()); err != nil {
+		return err
+	}
 	a, model, err := r.agent(it, "builder")
 	if err != nil {
 		return err
@@ -383,9 +386,9 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 	prompt := fmt.Sprintf(`Implement the spec at %s.
 
 Acceptance checks: run `+"`bash %s`"+` from the repository root (your working directory).
-The checks' test files are already in place; do not change them.
+The checks' test files and that script are already in place; do not change them.
 A scout's notes on the relevant code are in %s.`,
-		filepath.Join(it.SpecDir(), "SPEC.md"), filepath.Join(it.ChecksDir(), "check.sh"), filepath.Join(it.SpecDir(), "brief.md"))
+		filepath.Join(it.SpecDir(), "SPEC.md"), checks.Script, filepath.Join(it.SpecDir(), "brief.md"))
 	if round > 1 {
 		prompt += "\n\nThis is round " + fmt.Sprint(round) + ". The worktree holds the previous round's work; continue from it."
 	}
@@ -775,7 +778,8 @@ func (r *Runner) stage(it *item.Item) error {
 	if err := checkGitLink(it); err != nil {
 		return err
 	}
-	args := []string{"add", "-A", "--", "."}
+	// check.sh is installed for running, never committed.
+	args := []string{"add", "-A", "--", ".", ":(exclude)" + filepath.Dir(checks.Script)}
 	for _, l := range r.Settings(it).Links {
 		args = append(args, ":(exclude)"+filepath.ToSlash(l))
 	}

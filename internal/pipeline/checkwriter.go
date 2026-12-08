@@ -23,8 +23,9 @@ import (
 // legion keeps the new files it leaves: test files at their repository
 // paths, and checkScript.
 
-// checkScript is where the check writer leaves check.sh in its checkout.
-const checkScript = ".checks/check.sh"
+// checkScript is where the check writer leaves check.sh in its checkout,
+// and where every worktree runs it from.
+const checkScript = checks.Script
 
 // checkout is the check writer's checkout of the base commit, under the
 // item's directory; it lasts one run of the step.
@@ -137,12 +138,8 @@ func (r *Runner) newCheckout(it *item.Item) (string, error) {
 	if _, err := checks.Install(it.ChecksDir(), dir); err != nil {
 		return "", err
 	}
-	if b, err := os.ReadFile(filepath.Join(it.ChecksDir(), "check.sh")); err == nil {
-		dst := filepath.Join(dir, checkScript)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(dst, b, 0o755); err != nil {
+	if exists(filepath.Join(it.ChecksDir(), "check.sh")) {
+		if _, err := checks.InstallScript(it.ChecksDir(), dir); err != nil {
 			return "", err
 		}
 	}
@@ -242,9 +239,21 @@ func (r *Runner) collectChecks(ctx context.Context, it *item.Item, dir string, n
 			return nil, err
 		}
 	}
+	// The build's worktree gets the new checks now, so the next round does
+	// not count the old copies there as the builder's tampering.
 	for _, f := range old {
 		if _, ok := contents[filepath.ToSlash(f)]; !ok {
 			_ = os.Remove(filepath.Join(it.Worktree(), f))
+		}
+	}
+	if exists(it.Worktree()) {
+		if _, err := checks.Install(it.ChecksDir(), it.Worktree()); err != nil {
+			return nil, err
+		}
+		if sh != nil {
+			if _, err := checks.InstallScript(it.ChecksDir(), it.Worktree()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	r.log(it, fmt.Sprintf("checks: %d test file(s)%s", len(kept), map[bool]string{true: "", false: ", no check.sh"}[sh != nil]))

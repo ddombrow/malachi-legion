@@ -17,6 +17,12 @@ import (
 	"github.com/ddombrow/malachi/coding"
 )
 
+// Script is where check.sh is installed in a worktree, and run from: the
+// same path for the check writer, the builder and legion, so a script that
+// finds the repository from its own location works for all of them. It is
+// never committed.
+const Script = ".checks/check.sh"
+
 type Result struct {
 	ExitCode int
 	Output   []byte
@@ -70,9 +76,9 @@ func Missing(checksDir, worktree string) []string {
 	return gone
 }
 
-// Run restores the test files and runs check.sh from the worktree root under
-// the sandbox. readable are extra directories the checks may read, such as
-// the main repository's .git.
+// Run restores the test files and check.sh, and runs check.sh as Script
+// from the worktree root under the sandbox. readable are extra directories
+// the checks may read, such as the main repository's .git.
 func Run(ctx context.Context, checksDir, worktree string, readable []string, timeout time.Duration) (Result, error) {
 	var res Result
 	gone := Missing(checksDir, worktree)
@@ -82,12 +88,44 @@ func Run(ctx context.Context, checksDir, worktree string, readable []string, tim
 	}
 	res.Tampered = append(gone, tampered...)
 
-	script := filepath.Join(checksDir, "check.sh")
-	if _, err := os.Stat(script); err != nil {
-		return res, errors.New("the spec has no checks/check.sh")
+	changed, err := InstallScript(checksDir, worktree)
+	if err != nil {
+		return res, err
 	}
-	res.ExitCode, res.Output, err = Exec(ctx, worktree, append([]string{checksDir}, readable...), timeout, "bash", script)
+	if changed {
+		res.Tampered = append(res.Tampered, Script)
+	}
+	res.ExitCode, res.Output, err = Exec(ctx, worktree, readable, timeout, "bash", Script)
 	return res, err
+}
+
+// InstallScript copies checksDir/check.sh to Script in worktree, and
+// reports whether a different one was there.
+func InstallScript(checksDir, worktree string) (changed bool, err error) {
+	want, err := os.ReadFile(filepath.Join(checksDir, "check.sh"))
+	if err != nil {
+		return false, errors.New("the spec has no check.sh")
+	}
+	dst := filepath.Join(worktree, Script)
+	// A link there could point the write anywhere legion can write.
+	if fi, err := os.Lstat(dst); err == nil {
+		have, _ := os.ReadFile(dst)
+		changed = !fi.Mode().IsRegular() || !bytes.Equal(have, want)
+		if err := os.Remove(dst); err != nil {
+			return changed, err
+		}
+	}
+	if fi, err := os.Lstat(filepath.Dir(dst)); err == nil && !fi.IsDir() {
+		// The directory itself replaced by a link or a file.
+		if err := os.Remove(filepath.Dir(dst)); err != nil {
+			return true, err
+		}
+		changed = true
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return changed, err
+	}
+	return changed, os.WriteFile(dst, want, 0o755)
 }
 
 // Files lists the spec's test files, relative to the repository root.
