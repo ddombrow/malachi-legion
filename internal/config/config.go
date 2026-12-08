@@ -49,6 +49,10 @@ type Config struct {
 	FinalReview bool `json:"finalReview"`
 	// CheckTimeoutSeconds bounds one run of an item's checks.
 	CheckTimeoutSeconds int `json:"checkTimeoutSeconds"`
+	// NotifyCommand runs under "sh -c" when an item needs a human, with the
+	// LEGION_ITEM, LEGION_TITLE, LEGION_PROJECT, LEGION_NEED and LEGION_URL
+	// environment variables set. Only legion serve runs it.
+	NotifyCommand string `json:"notifyCommand,omitempty"`
 }
 
 type AgentOverride struct {

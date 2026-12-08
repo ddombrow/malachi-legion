@@ -116,7 +116,11 @@ func (r *Runner) fire(it *item.Item, ev Trigger, note string) error {
 			it.Error = ""
 		}
 		it.Transitions = append(it.Transitions, item.Transition{From: from, To: t.To, Event: string(ev), Round: it.Round, Note: note, At: time.Now()})
-		return it.Save()
+		if err := it.Save(); err != nil {
+			return err
+		}
+		r.attend(it, t.To, ev, note)
+		return nil
 	}
 	return fmt.Errorf("item %s is %s: %s does not apply", it.ID, it.State, ev)
 }

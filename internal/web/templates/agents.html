@@ -28,6 +28,11 @@
     {{range $id, $ms := .ModelLists}}<datalist id="{{$id}}">{{range $ms}}<option value="{{.}}">{{end}}</datalist>{{end}}
     <div class="actions"><button class="primary" data-on:click="$error = ''; @post('/projects/{{$proj.ID}}/tiers')">Save tiers</button></div>
   </section>{{end}}
+  {{if not $proj}}<section class="notify-setting">
+    <h2 class="section">Notifications</h2>
+    <p class="hint">config.json's <code>notifyCommand</code> runs when an item needs you: a spec or a result is ready for review, or a step failed. It runs in <code>legion serve</code> only, through <code>sh -c</code>, with <code>LEGION_ITEM</code>, <code>LEGION_TITLE</code>, <code>LEGION_PROJECT</code>, <code>LEGION_NEED</code> and <code>LEGION_URL</code> set. Edit config.json to change it.</p>
+    <dl><dt>notifyCommand</dt><dd class="mono">{{if .NotifyCommand}}{{.NotifyCommand}}{{else}}<span class="meta">(not set)</span>{{end}}</dd></dl>
+  </section>{{end}}
   <div class="cards">
     {{range .Cards}}<article class="card{{if not .Priced}} unpriced{{end}}">
       <a class="cover" href="{{$base}}/{{.Name}}" aria-label="Edit {{.Name}}"></a>

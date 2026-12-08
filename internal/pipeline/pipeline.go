@@ -38,9 +38,10 @@ import (
 // Event is something a frontend may want to show. Changed means the item's
 // record changed and should be reloaded; Line is a line of activity.
 type Event struct {
-	ItemID  string
-	Line    string
-	Changed bool
+	ItemID    string
+	Line      string
+	Changed   bool
+	Attention *Attention // set when the item stopped for a human
 }
 
 type Runner struct {

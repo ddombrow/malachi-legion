@@ -269,7 +269,13 @@ func serve(ctx context.Context, cfg config.Config, home string, args []string) e
 	}
 	defer unannounce()
 
-	r := pipeline.New(cfg, st, nil)
+	// notifyCommand runs here only: the CLI has no server to ask.
+	notify := func(e pipeline.Event) {
+		if e.Attention != nil && cfg.NotifyCommand != "" {
+			pipeline.RunNotifyCommand(cfg.NotifyCommand, *e.Attention, log.Printf)
+		}
+	}
+	r := pipeline.New(cfg, st, notify)
 	s := web.New(ctx, r, *parallel)
 	s.Token = token
 	s.Resume()

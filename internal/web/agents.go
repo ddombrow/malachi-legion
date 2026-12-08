@@ -81,6 +81,9 @@ type agentsView struct {
 	Signals string
 	// ModelLists are the tier fields' suggestions, by datalist id.
 	ModelLists map[string][]string
+	// NotifyCommand is config.json's notifyCommand, shown read-only on the
+	// global page.
+	NotifyCommand string
 }
 
 type tierRow struct {
@@ -214,6 +217,9 @@ func (s *Server) agentsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := agentsView{Header: s.headerFor(sc), Scope: sc, Cards: cards}
+	if sc.Project == nil {
+		v.NotifyCommand = s.Runner.Cfg.NotifyCommand
+	}
 	if sc.Project != nil {
 		sig := map[string]any{"error": ""}
 		for t, m := range s.Runner.Cfg.Models {

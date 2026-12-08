@@ -235,3 +235,8 @@ button.small { padding: 3px 10px; font-size: 12px; align-self: flex-start; }
 .tier-table input { width: 100%; }
 .hint.scope { border-left: 3px solid var(--accent); padding-left: 8px; }
 .sublink.active { font-weight: 600; }
+
+/* notifications */
+.notify { display: flex; flex-direction: column; gap: 4px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.notify-on { width: 100%; padding: 6px 10px; font-size: 13px; text-align: left; }
+.notify .hint { margin: 0; }

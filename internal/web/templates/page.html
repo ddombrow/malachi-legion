@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>legion</title>
+<title>{{if .WaitingCount}}({{.WaitingCount}}) {{end}}legion</title>
 {{template "head-links"}}
 </head>
 <body data-signals="{project: {{js .DefaultProject}}, request: '', reason: '', error: ''}"
@@ -39,7 +39,8 @@
 
 {{define "head-links"}}<link rel="icon" href="/static/legion.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
-<script type="module" src="/static/datastar.js"></script>{{end}}
+<script type="module" src="/static/datastar.js"></script>
+<script src="/static/notify.js" defer></script>{{end}}
 
 {{define "icon"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><g fill="var(--panel)"><rect x="4.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="10" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="15.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="4.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="10" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="15.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="4.5" y="15.5" width="4" height="4" rx="1"/><rect x="10" y="15.5" width="4" height="4" rx="1"/><rect x="15.5" y="15.5" width="4" height="4" rx="1"/></g></svg>{{end}}
 
@@ -58,7 +59,11 @@
   <a href="/projects/{{.ID}}/agents" class="sublink{{if eq $.Page "project-agents"}} active{{end}}">Project agents</a>{{end}}
   {{else}}<p class="hint">No projects yet.</p><a href="/projects/new" class="sublink">+ New project</a>{{end}}
 </section>
-<nav class="side-nav"><a href="/agents" class="{{if eq .Page "agents"}}active{{end}}">Global agent settings</a></nav>{{end}}
+<nav class="side-nav"><a href="/agents" class="{{if eq .Page "agents"}}active{{end}}">Global agent settings</a></nav>
+<section class="notify" id="notify">
+  <button type="button" id="notify-on" class="notify-on" onclick="legionRequestNotifications()">Turn on notifications</button>
+  <p class="hint" id="notify-status" style="display:none"></p>
+</section>{{end}}
 
 {{define "overview"}}<div id="overview" class="overview">
   <h2>Projects</h2>

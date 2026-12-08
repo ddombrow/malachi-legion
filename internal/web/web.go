@@ -128,13 +128,14 @@ func sameOrigin(h http.Handler) http.Handler {
 // --- pages ----------------------------------------------------------------
 
 type pageView struct {
-	ItemID   string
-	Project  *project.Project // the project in view; nil for all of them
-	Projects []project.Project
-	List     listView
-	Detail   *detailView
-	Overview *overview // the project cards, on the page for all projects
-	Pre      preflightView
+	ItemID       string
+	Project      *project.Project // the project in view; nil for all of them
+	Projects     []project.Project
+	List         listView
+	Detail       *detailView
+	Overview     *overview // the project cards, on the page for all projects
+	Pre          preflightView
+	WaitingCount int // items needing a human, for the tab title
 }
 
 // preflightView is the project's last preflight and whether one is running.
@@ -206,6 +207,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.List = s.list(v.ItemID, pid)
+	v.WaitingCount = s.waitingCount()
 	if v.Detail == nil && v.Project == nil {
 		v.Overview = s.overview()
 	}
@@ -232,6 +234,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	sse := datastar.NewSSE(w, r)
 
 	patchAll := func() error {
+		if err := sse.ExecuteScript(s.titleScript()); err != nil {
+			return err
+		}
 		if err := s.patch(sse, "items", s.list(id, pid)); err != nil {
 			return err
 		}
@@ -263,9 +268,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case e := <-ch:
+			if e.Attention != nil {
+				// Sent at once, not coalesced: each one is a notification.
+				if sse.ExecuteScript(attentionScript(e.Attention)) != nil {
+					return
+				}
+			}
 			if e.Changed {
 				dirty = true
-			} else if id != "" && strings.HasPrefix(e.ItemID, id) {
+			} else if e.Attention == nil && id != "" && strings.HasPrefix(e.ItemID, id) {
 				line := fmt.Sprintf(`<li><time>%s</time> %s</li>`, time.Now().Format("15:04:05"), template.HTMLEscapeString(e.Line))
 				if sse.PatchElements(line, datastar.WithSelectorID("activity"), datastar.WithModeAppend()) != nil {
 					return
@@ -280,6 +291,32 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// waitingCount counts the items that need a human: waiting on a review, or
+// failed on a step.
+func (s *Server) waitingCount() int {
+	ids, _ := item.List(s.Runner.Store)
+	n := 0
+	for _, id := range ids {
+		if it, err := item.Load(s.Runner.Store, id); err == nil && (it.Waiting() || it.Failed()) {
+			n++
+		}
+	}
+	return n
+}
+
+// titleScript sets the tab title's waiting count, in notify.js.
+func (s *Server) titleScript() string {
+	return fmt.Sprintf("window.legionSetWaiting && window.legionSetWaiting(%d)", s.waitingCount())
+}
+
+// attentionScript hands an item's attention to notify.js, which shows the
+// browser notification. json.Marshal escapes <, > and &, so the payload
+// cannot end the script element early.
+func attentionScript(a *pipeline.Attention) string {
+	b, _ := json.Marshal(a)
+	return fmt.Sprintf("window.legionNotify && window.legionNotify(%s)", b)
 }
 
 func (s *Server) patch(sse *datastar.ServerSentEventGenerator, name string, data any) error {
