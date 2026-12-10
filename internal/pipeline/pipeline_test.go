@@ -431,3 +431,34 @@ func TestWrittenSpecIsCheckedNotRewritten(t *testing.T) {
 		t.Fatalf("state %s after %d spec runs", it.State, countRuns(it, "spec"))
 	}
 }
+
+// A verdict that sent the checks back may also have found faults in the
+// build; the next builder hears about them, and about a note on approval.
+func TestBuilderHearsWhatAVerdictForChecksAlsoFound(t *testing.T) {
+	r, it := machine(t, 3, true)
+	if err := os.MkdirAll(it.ReviewDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saveVerdict(it, "verdict", 2, json.RawMessage(`{"verdict":"fail","summary":"bash misses TMPDIR; a check races cleanup","checksDefective":true,
+		"findings":[{"severity":"blocking","criterion":"5","file":"coding/tools_bash.go","detail":"use opts.env"}]}`), "verifier")
+	saveVerdict(it, "verdict", 1, json.RawMessage(`{"verdict":"fail","summary":"plain failure","findings":[{"severity":"blocking","detail":"old news"}]}`), "verifier")
+
+	p := builderPrompt(it, 3)
+	if !strings.Contains(p, "use opts.env") || !strings.Contains(p, "round 2 found the checks themselves defective") {
+		t.Fatalf("round 3 was not told what round 2's verifier found:\n%s", p)
+	}
+	if p := builderPrompt(it, 2); strings.Contains(p, "old news") {
+		t.Fatalf("a plain failure's findings were repeated; they reach the builder as feedback:\n%s", p)
+	}
+	if p := builderPrompt(it, 1); strings.Contains(p, "Verifier:") {
+		t.Fatalf("round 1 got a verdict:\n%s", p)
+	}
+
+	walk(t, r, it, []step{{EvSpecReady, item.StateChecking, 0}, {EvChecksReady, item.StateSpecReview, 0}})
+	if err := r.Decide(it, Approve, "foreground bash must use opts.env"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(builderPrompt(it, it.Round), "approved the spec and its checks, and noted:\n\nforeground bash must use opts.env") {
+		t.Fatalf("the approval's note did not reach the builder:\n%s", builderPrompt(it, it.Round))
+	}
+}

@@ -228,6 +228,10 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 	switch decision {
 	case Approve:
 		ev = EvApprove
+		if checkpoint == "spec" && d.Reason != "" {
+			// Notes on approving are for the builder, who comes next.
+			it.Feedback = "The human approved the spec and its checks, and noted:\n\n" + d.Reason
+		}
 		if checkpoint == "result" {
 			if ok, problems := r.Readiness(it); !ok {
 				if d.Reason == "" {
@@ -383,18 +387,7 @@ func (r *Runner) build(ctx context.Context, it *item.Item) error {
 		return err
 	}
 	round := it.Round
-	prompt := fmt.Sprintf(`Implement the spec at %s.
-
-Acceptance checks: run `+"`bash %s`"+` from the repository root (your working directory).
-The checks' test files and that script are already in place; do not change them.
-A scout's notes on the relevant code are in %s.`,
-		filepath.Join(it.SpecDir(), "SPEC.md"), checks.Script, filepath.Join(it.SpecDir(), "brief.md"))
-	if round > 1 {
-		prompt += "\n\nThis is round " + fmt.Sprint(round) + ". The worktree holds the previous round's work; continue from it."
-	}
-	if it.Feedback != "" {
-		prompt += "\n\n" + it.Feedback
-	}
+	prompt := builderPrompt(it, round)
 	r.log(it, fmt.Sprintf("builder round %d started (%s)", round, model))
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
@@ -410,6 +403,29 @@ A scout's notes on the relevant code are in %s.`,
 	_ = os.WriteFile(filepath.Join(it.LogDir(), fmt.Sprintf("builder-%d-report.md", round)), []byte(res.Text), 0o644)
 	it.Feedback = ""
 	return r.fire(it, EvBuilt, "")
+}
+
+func builderPrompt(it *item.Item, round int) string {
+	prompt := fmt.Sprintf(`Implement the spec at %s.
+
+Acceptance checks: run `+"`bash %s`"+` from the repository root (your working directory).
+The checks' test files and that script are already in place; do not change them.
+A scout's notes on the relevant code are in %s.`,
+		filepath.Join(it.SpecDir(), "SPEC.md"), checks.Script, filepath.Join(it.SpecDir(), "brief.md"))
+	if round > 1 {
+		prompt += "\n\nThis is round " + fmt.Sprint(round) + ". The worktree holds the previous round's work; continue from it."
+	}
+	// A verdict that found the checks defective went to their writer, but
+	// it may also have found faults in the build, which only a builder can
+	// fix; nothing else would tell this round about them.
+	if v := ReadVerdict(it, round-1); round > 1 && v != nil && v.ChecksDefective && len(v.Findings) > 0 {
+		prompt += fmt.Sprintf("\n\nThe verifier of round %d found the checks themselves defective, and they have been rewritten since. Its findings follow: those about the checks are dealt with, but any about your work still apply. Fix those.\n\nVerifier: %s\n%s",
+			round-1, v.Summary, findings(*v))
+	}
+	if it.Feedback != "" {
+		prompt += "\n\n" + it.Feedback
+	}
+	return prompt
 }
 
 // Verdict is the verifier's judgement of one round.
