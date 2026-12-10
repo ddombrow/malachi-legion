@@ -5,7 +5,7 @@
 //	legion project add [-name N] [-gate CMD] [-syntax CMD] [-link DIR]... REPO
 //	legion new -project ID | -repo DIR "request"                start an item, run to its first checkpoint
 //	legion ls | show ID | agents [PROJECT]
-//	legion approve|revise|reject ID [reason]                    decide at a checkpoint, then continue
+//	legion approve|revise|reject|review ID [reason]             decide at a checkpoint, then continue
 //
 // Records live in $LEGION_HOME/legion.db, which Turso locks to one process.
 // While legion serve runs, the record commands go through its API (found in
@@ -57,7 +57,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: legion serve | projects | project add | new | ls | show | agents [PROJECT] | approve | revise | reject")
+		return errors.New("usage: legion serve | projects | project add | new | ls | show | agents [PROJECT] | approve | revise | reject | review")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -101,7 +101,7 @@ func run(args []string) error {
 			return fmt.Errorf("exit %d", code)
 		}
 		return nil
-	case "agents", "projects", "project", "ls", "show", "new", "approve", "revise", "reject":
+	case "agents", "projects", "project", "ls", "show", "new", "approve", "revise", "reject", "review":
 		b, err := openBackend(cfg, home)
 		if err != nil {
 			return err
@@ -198,7 +198,7 @@ func records(ctx context.Context, b backend, cfg config.Config, home, cmd string
 		}
 		fmt.Println(it.ID)
 		return foreground(ctx, b, home, it)
-	case "approve", "revise", "reject":
+	case "approve", "revise", "reject", "review":
 		if len(args) < 1 {
 			return fmt.Errorf("usage: legion %s ID [reason]", cmd)
 		}
@@ -218,7 +218,7 @@ func foreground(ctx context.Context, b backend, home string, it *item.Item) erro
 		fmt.Printf("it failed there: %s\nthen: legion revise %s [note] to retry that step, or legion reject %s\n", it.Error, it.ID, it.ID)
 	}
 	if it.Waiting() {
-		fmt.Printf("review in %s, then: legion approve|revise|reject %s [reason]\n", item.DirFor(home, it.ID), it.ID)
+		fmt.Printf("review in %s, then: legion approve|revise|reject %s [reason] (or review, at result review)\n", item.DirFor(home, it.ID), it.ID)
 	}
 	return err
 }

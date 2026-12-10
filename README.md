@@ -17,6 +17,7 @@ go build -o bin/legion ./cmd/legion
 bin/legion serve -repo ~/code/gusto        # UI on http://127.0.0.1:7070
 bin/legion new -repo ~/code/gusto "…"      # or from the terminal, to the first checkpoint
 bin/legion approve|revise|reject ID [why]  # decide, then continue
+bin/legion review ID [why]                 # at result review: ask the final reviewer first
 bin/legion ls | show ID | agents
 ```
 

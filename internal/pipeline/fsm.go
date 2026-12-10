@@ -32,6 +32,7 @@ const (
 	EvReviewFailed    Trigger = "review_failed"    // the final reviewer does not
 	EvFail            Trigger = "fail"             // the step could not finish
 	EvRetry           Trigger = "retry"            // a human retries the failed step
+	EvReview          Trigger = "review"           // a human asks for the final review of a result
 )
 
 type transition struct {
@@ -74,6 +75,21 @@ func checkAttempts(it *item.Item) int {
 
 func failed(_ *Runner, it *item.Item) bool { return it.Failed() }
 
+// reviewAsked is the human's request for this round's final review, or nil
+// if the review came on its own.
+func reviewAsked(it *item.Item) *item.Decision {
+	if n := len(it.Decisions); n > 0 {
+		if d := &it.Decisions[n-1]; d.Checkpoint == "result" && d.Decision == Review && d.Round == it.Round {
+			return d
+		}
+	}
+	return nil
+}
+
+// buildAgain: a failed final review goes back to the builder while rounds
+// are left, unless a human asked for it, who gets its answer instead.
+func buildAgain(r *Runner, it *item.Item) bool { return roundsLeft(r, it) && reviewAsked(it) == nil }
+
 var transitions = func() []transition {
 	t := []transition{
 		{From: item.StateNew, Event: EvSpecReady, To: item.StateChecking},
@@ -97,12 +113,13 @@ var transitions = func() []transition {
 		{From: item.StateVerifying, Event: EvChecksDefective, To: item.StateResultReview},
 
 		{From: item.StateReviewing, Event: EvReviewPassed, To: item.StateResultReview},
-		{From: item.StateReviewing, Event: EvReviewFailed, To: item.StateBuilding, When: roundsLeft, NewRound: true},
+		{From: item.StateReviewing, Event: EvReviewFailed, To: item.StateBuilding, When: buildAgain, NewRound: true},
 		{From: item.StateReviewing, Event: EvReviewFailed, To: item.StateResultReview},
 
 		{From: item.StateResultReview, Event: EvApprove, To: item.StateAccepted},
 		{From: item.StateResultReview, Event: EvRevise, To: item.StateBuilding, NewRound: true},
 		{From: item.StateResultReview, Event: EvReject, To: item.StateRejected},
+		{From: item.StateResultReview, Event: EvReview, To: item.StateReviewing},
 	}
 	// A step that fails stays where it is, flagged, until a human retries
 	// it (the same step, the same round) or rejects the item.

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -289,4 +290,47 @@ func save(t *testing.T, it *item.Item) {
 	if err := it.Save(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A human may send a result that did not pass to the final reviewer; its
+// verdict comes back to the human, never to the builder, rounds left or not.
+func TestHumanAsksForTheFinalReview(t *testing.T) {
+	r, it := machine(t, 3, true)
+	walk(t, r, it, []step{
+		{EvSpecReady, item.StateChecking, 0},
+		{EvChecksReady, item.StateSpecReview, 0},
+	})
+	if err := r.Decide(it, Review, ""); err == nil {
+		t.Fatal("a spec was sent to the final reviewer")
+	}
+	walk(t, r, it, []step{
+		{EvApprove, item.StateBuilding, 1},
+		{EvBuilt, item.StateVerifying, 1},
+		{EvChecksDefective, item.StateChecking, 1},
+		{EvChecksReady, item.StateSpecReview, 1},
+		{EvApprove, item.StateBuilding, 2},
+		{EvBuilt, item.StateVerifying, 2},
+	})
+	it.State = item.StateResultReview // test setup: rounds are left, but a human is looking
+	if err := r.Decide(it, Review, "the race is the existing busy() pattern"); err != nil {
+		t.Fatal(err)
+	}
+	if it.State != item.StateReviewing || it.Round != 2 {
+		t.Fatalf("after asking: %s round %d", it.State, it.Round)
+	}
+	if d := reviewAsked(it); d == nil || d.Reason != "the race is the existing busy() pattern" {
+		t.Fatalf("the request was not recorded: %+v", it.Decisions)
+	}
+	walk(t, r, it, []step{{EvReviewFailed, item.StateResultReview, 2}})
+
+	// Once this round has a review, there is nothing more to ask for.
+	saveVerdict(it, "review", 2, json.RawMessage(`{"verdict":"fail","summary":"no"}`), "reviewer")
+	if err := r.Decide(it, Review, ""); err == nil {
+		t.Fatal("asked for a second final review of the same round")
+	}
+
+	// A review nobody asked for still sends the work back while rounds are left.
+	walk(t, r, it, []step{{EvRevise, item.StateBuilding, 3}, {EvBuilt, item.StateVerifying, 3}, {EvVerifyPassed, item.StateReviewing, 3}})
+	r.Cfg.MaxBuildRounds = 4
+	walk(t, r, it, []step{{EvReviewFailed, item.StateBuilding, 4}})
 }

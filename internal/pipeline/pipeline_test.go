@@ -462,3 +462,33 @@ func TestBuilderHearsWhatAVerdictForChecksAlsoFound(t *testing.T) {
 		t.Fatalf("the approval's note did not reach the builder:\n%s", builderPrompt(it, it.Round))
 	}
 }
+
+// The reviewer a human asked for is told what did not pass and why the
+// human may accept it anyway; one that came on its own is told it passed.
+func TestReviewerHearsWhyTheHumanAsked(t *testing.T) {
+	r, it := machine(t, 3, true)
+	if err := os.MkdirAll(it.ReviewDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	walk(t, r, it, []step{{EvSpecReady, item.StateChecking, 0}, {EvChecksReady, item.StateSpecReview, 0}, {EvApprove, item.StateBuilding, 1}})
+	saveVerdict(it, "verdict", 1, json.RawMessage(`{"verdict":"fail","summary":"a run can start mid-change",
+		"findings":[{"severity":"blocking","criterion":"1","detail":"busy() releases runMu"}]}`), "verifier")
+
+	if s := r.reviewStatus(it, 1); !strings.Contains(s, "pass") || strings.Contains(s, "weighing") {
+		t.Fatalf("an automatic review was told something else:\n%s", s)
+	}
+	walk(t, r, it, []step{{EvBuilt, item.StateVerifying, 1}})
+	it.State = item.StateResultReview // test setup
+	if err := r.Decide(it, Review, "SetCodeMode has the same gap; fixing all setters next"); err != nil {
+		t.Fatal(err)
+	}
+	s := r.reviewStatus(it, 1)
+	for _, want := range []string{"the verifier did not pass it", "busy() releases runMu", "SetCodeMode has the same gap", "weighing accepting it anyway"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the reviewer was not told %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "no final review") {
+		t.Errorf("the missing review itself was listed as a problem:\n%s", s)
+	}
+}

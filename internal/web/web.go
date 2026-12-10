@@ -381,7 +381,13 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
 		return
 	}
-	_ = sse.MarshalAndPatchSignals(map[string]any{"error": "", "reason": ""})
+	if r.PathValue("decision") == pipeline.Review {
+		// The reasoning the reviewer weighs is likely the one to accept
+		// with, once it has answered: keep it in the box.
+		_ = sse.MarshalAndPatchSignals(map[string]any{"error": ""})
+	} else {
+		_ = sse.MarshalAndPatchSignals(map[string]any{"error": "", "reason": ""})
+	}
 	s.advance(it)
 }
 

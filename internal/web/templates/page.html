@@ -168,12 +168,13 @@
       {{if and (eq (printf "%s" $it.State) "spec_review") .BaselineSays}}{{template "baseline" .BaselineSays}}{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") (not .Ready)}}<div class="problem"><b>This has not passed:</b> {{range $i, $p := .Problems}}{{if $i}}; {{end}}{{$p}}{{end}}. Accepting anyway needs a reason, which goes into the commit message.</div>{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") .Review .Review.Questions}}<div class="questions"><b>The final reviewer asks you:</b><ul>{{range .Review.Questions}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
-      <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks; a note with it goes to the builder. Revise sends your note to the spec agent, then the check writer.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{end}}</p>
+      <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks; a note with it goes to the builder. Revise sends your note to the spec agent, then the check writer.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{if not .Review}} Final review sends your note, as your reasoning, to the final reviewer, and brings its verdict back here.{{end}}{{end}}</p>
       <textarea data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
       <div class="actions">
         {{if or (eq (printf "%s" $it.State) "spec_review") .Ready}}<button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
         {{else}}<button class="warnbtn" data-on:click="@post('/items/{{$it.ID}}/decide/approve')" data-attr:disabled="!$reason.trim()" title="Give a reason first">Accept anyway</button>{{end}}
         <button data-on:click="@post('/items/{{$it.ID}}/decide/revise')" data-attr:disabled="!$reason.trim()">Revise</button>
+        {{if and (eq (printf "%s" $it.State) "result_review") (not .Review)}}<button data-on:click="@post('/items/{{$it.ID}}/decide/review')">Run final review</button>{{end}}
         <button class="danger" data-on:click="@post('/items/{{$it.ID}}/decide/reject')">Reject</button>
       </div>
     {{end}}

@@ -181,6 +181,7 @@ const (
 	Approve = "approve"
 	Revise  = "revise" // try again with the reason as feedback
 	Reject  = "reject" // abandon the item
+	Review  = "review" // at result review: have the final reviewer judge it first
 )
 
 // Decide records a human decision on an item waiting at a checkpoint, or
@@ -248,6 +249,14 @@ func (r *Runner) Decide(it *item.Item, decision, reason string) error {
 		it.Feedback = "A human reviewer asked for changes:\n\n" + d.Reason
 	case Reject:
 		ev = EvReject
+	case Review:
+		if checkpoint != "result" {
+			return errors.New("only a result can be sent to the final reviewer")
+		}
+		if ReadReview(it, it.Round) != nil {
+			return fmt.Errorf("round %d already has a final review", it.Round)
+		}
+		ev = EvReview
 	default:
 		return fmt.Errorf("unknown decision %q", decision)
 	}
@@ -550,12 +559,8 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 	if len(diffText) > maxInline {
 		diffText = diffText[:maxInline] + fmt.Sprintf("\n[… cut at %d bytes; the whole diff is at %s]\n", maxInline, diffPath)
 	}
-	var verifier string
-	if v := ReadVerdict(it, round); v != nil {
-		verifier = v.Summary
-	}
-	prompt := fmt.Sprintf("The human's original request:\n\n%s\n\n---\n\nThe approved spec:\n\n%s\n\n---\n\nThe acceptance checks and the repository's quality gate pass. The verifier said: %s\n\nThe diff against the base commit:\n\n```diff\n%s\n```",
-		it.Request, spec, verifier, diffText)
+	prompt := fmt.Sprintf("The human's original request:\n\n%s\n\n---\n\nThe approved spec:\n\n%s\n\n---\n\n%s\n\nThe diff against the base commit:\n\n```diff\n%s\n```",
+		it.Request, spec, r.reviewStatus(it, round), diffText)
 	r.log(it, fmt.Sprintf("final review of round %d started (%s)", round, model))
 	res, err := r.runAgent(ctx, it, agentrun.Spec{
 		Agent: a, Model: model, Round: round,
@@ -574,12 +579,51 @@ func (r *Runner) review(ctx context.Context, it *item.Item) error {
 		r.log(it, "result ready for review")
 		return r.fire(it, EvReviewPassed, "")
 	}
-	if roundsLeft(r, it) {
+	if buildAgain(r, it) {
 		it.Feedback = fmt.Sprintf("The work passed its checks, but the final reviewer, who compared it with the human's original request, did not accept it.\n\nReviewer: %s\n%s", v.Summary, findings(v))
+	} else if reviewAsked(it) != nil {
+		r.log(it, "result ready for review")
 	} else {
 		r.log(it, "rounds used up; result ready for review")
 	}
 	return r.fire(it, EvReviewFailed, "")
+}
+
+// reviewStatus tells the final reviewer where the round stands. A review
+// the human asked for comes on work that has not passed: the reviewer gets
+// what failed, what the verifier found, and the human's reasoning for
+// accepting it anyway.
+func (r *Runner) reviewStatus(it *item.Item, round int) string {
+	v := ReadVerdict(it, round)
+	asked := reviewAsked(it)
+	if asked == nil {
+		var said string
+		if v != nil {
+			said = v.Summary
+		}
+		return "The acceptance checks and the repository's quality gate pass. The verifier said: " + said
+	}
+	var b strings.Builder
+	_, problems := r.Readiness(it)
+	var failing []string
+	for _, p := range problems {
+		if p != "no final review" {
+			failing = append(failing, p)
+		}
+	}
+	if len(failing) == 0 {
+		failing = []string{"nothing legion checks"}
+	}
+	fmt.Fprintf(&b, "This round has not passed everything: %s. The human is weighing accepting it anyway and asked for your review first. Judge whether the work meets the original request despite that. Weigh the human's reasoning, and say plainly where it is wrong.\n\n", strings.Join(failing, "; "))
+	if v != nil {
+		fmt.Fprintf(&b, "The verifier said: %s\n%s\n", v.Summary, findings(*v))
+	}
+	if asked.Reason != "" {
+		fmt.Fprintf(&b, "The human's reasoning:\n\n%s", asked.Reason)
+	} else {
+		b.WriteString("The human gave no reasoning.")
+	}
+	return b.String()
 }
 
 // Readiness reports whether the latest round passed everything legion

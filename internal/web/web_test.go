@@ -101,6 +101,19 @@ func TestPagesRender(t *testing.T) {
 	if body := get("/items/" + it.ID); !strings.Contains(body, "≥ $0.500") {
 		t.Fatal("partial cost not shown")
 	}
+
+	// At result review, a round with no final review can be sent to one.
+	it.State = item.StateResultReview
+	if err := it.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("/items/" + it.ID); !strings.Contains(body, "/decide/review") || !strings.Contains(body, "Run final review") {
+		t.Fatalf("no way to ask for the final review: %s", body)
+	}
+	write(t, it.Path("review/review-1.json"), `{"verdict":"pass","summary":"fine"}`)
+	if body := get("/items/" + it.ID); strings.Contains(body, "Run final review") {
+		t.Fatal("offered a second final review of the same round")
+	}
 }
 
 func TestFileStaysInItem(t *testing.T) {
