@@ -127,7 +127,7 @@ func (s *Server) apiCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var it *item.Item
 	if err == nil {
-		if it, err = s.Runner.Create(req.Repo, req.Request); err == nil {
+		if it, err = s.Runner.Create(r.Context(), req.Repo, req.Request); err == nil {
 			s.advance(it)
 		}
 	}

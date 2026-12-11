@@ -37,7 +37,8 @@ type backend interface {
 	SaveProject(p *project.Project) error
 	Items() ([]*item.Item, error)
 	Item(id string) (*item.Item, error)
-	Create(projectID, repo, request string) (*item.Item, error)
+	// Create waits for the project's preflight: see pipeline.Runner.Create.
+	Create(ctx context.Context, projectID, repo, request string) (*item.Item, error)
 	Decide(id, decision, reason string) (*item.Item, error)
 	// Run advances the item until it waits on a human or is done,
 	// printing its activity, and returns it as it then is.
@@ -140,7 +141,7 @@ func (l *local) Items() ([]*item.Item, error) {
 	return out, nil
 }
 
-func (l *local) Create(projectID, repo, request string) (*item.Item, error) {
+func (l *local) Create(ctx context.Context, projectID, repo, request string) (*item.Item, error) {
 	if projectID != "" {
 		p, err := project.Load(l.st, projectID)
 		if err != nil {
@@ -148,7 +149,7 @@ func (l *local) Create(projectID, repo, request string) (*item.Item, error) {
 		}
 		repo = p.Repo
 	}
-	return l.r.Create(repo, request)
+	return l.r.Create(ctx, repo, request)
 }
 
 func (l *local) Decide(id, decision, reason string) (*item.Item, error) {
@@ -242,6 +243,12 @@ func (c *remote) request(ctx context.Context, method, path string, body any) (*h
 func (c *remote) call(method, path string, body, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return c.callCtx(ctx, method, path, body, out)
+}
+
+// callCtx is call bounded by ctx alone, for requests that may take as long
+// as a check does.
+func (c *remote) callCtx(ctx context.Context, method, path string, body, out any) error {
 	resp, err := c.request(ctx, method, path, body)
 	if err != nil {
 		return err
@@ -294,7 +301,7 @@ func (c *remote) Item(id string) (it *item.Item, err error) {
 	return it, c.call(http.MethodGet, "/api/items/"+id, nil, &it)
 }
 
-func (c *remote) Create(projectID, repo, request string) (it *item.Item, err error) {
+func (c *remote) Create(ctx context.Context, projectID, repo, request string) (it *item.Item, err error) {
 	if projectID == "" {
 		// The server resolves relative paths against its own directory.
 		if repo, err = filepath.Abs(repo); err != nil {
@@ -302,7 +309,9 @@ func (c *remote) Create(projectID, repo, request string) (it *item.Item, err err
 		}
 	}
 	body := map[string]string{"project": projectID, "repo": repo, "request": request}
-	return it, c.call(http.MethodPost, "/api/items", body, &it)
+	// The server runs the project's preflight first, which takes as long as
+	// its gate: no fixed timeout.
+	return it, c.callCtx(ctx, http.MethodPost, "/api/items", body, &it)
 }
 
 func (c *remote) Decide(id, decision, reason string) (it *item.Item, err error) {

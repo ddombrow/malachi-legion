@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -222,4 +223,36 @@ func (r *Runner) preflightCheck(ctx context.Context, wt string, readable []strin
 		return nil, fmt.Errorf("preflight %q: %w", command, err)
 	}
 	return &project.Check{Command: command, ExitCode: code, Passed: code == 0, Output: string(output)}, nil
+}
+
+// ErrNotReady means a project failed its preflight, so no work order may
+// start in it: a builder would inherit failures it did not cause.
+var ErrNotReady = errors.New("the project is not ready for a work order")
+
+// ready is the gate before a work order: the project must pass its
+// preflight at HEAD, the commit the work order starts from. A passing
+// result for HEAD is reused; anything else (no result, an older commit, a
+// failure that may since have been fixed outside git) runs a preflight now.
+func (r *Runner) ready(ctx context.Context, p *project.Project) error {
+	sha, err := git(p.Repo, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("preflight: rev-parse: %v: %s", err, sha)
+	}
+	pf := p.Preflight
+	if pf == nil || !pf.Passed || pf.Commit != strings.TrimSpace(sha) {
+		if pf, err = r.Preflight(ctx, p.ID); err != nil {
+			return fmt.Errorf("%w: its preflight could not run: %v", ErrNotReady, err)
+		}
+	}
+	if pf.Passed {
+		return nil
+	}
+	var failed []string
+	for _, c := range []*project.Check{pf.Syntax, pf.Gate} {
+		if c != nil && !c.Passed {
+			failed = append(failed, fmt.Sprintf("%q exited %d", c.Command, c.ExitCode))
+		}
+	}
+	return fmt.Errorf("%w: preflight failed on %s (%s); fix the project, then start the work order again",
+		ErrNotReady, short(pf.Commit), strings.Join(failed, ", "))
 }

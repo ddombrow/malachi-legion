@@ -25,7 +25,7 @@
       <div class="actions">
         <span class="hint">It stops for you twice: after the spec, and after the work is verified. Ctrl+Enter starts it.</span>
         <button class="primary" data-on:click="@post('/items')" data-attr:disabled="!$request.trim()" data-indicator:creating>
-          <span data-show="!$creating">Start</span><span data-show="$creating" style="display:none">Starting…</span>
+          <span data-show="!$creating">Start</span><span data-show="$creating" style="display:none">Checking the project…</span>
         </button>
       </div>
     </section>{{end}}

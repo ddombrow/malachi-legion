@@ -25,7 +25,7 @@ func checkWriterItem(t *testing.T, cfg config.Config, scripts ...fake.Script) (*
 	r := New(cfg, openStore(t, homeTemp(t)), nil)
 	r.malachiHome = t.TempDir()
 	r.provider = fake.New(scripts...)
-	it, err := r.Create(goRepo(t), "add Two")
+	it, err := r.Create(context.Background(), goRepo(t), "add Two")
 	if err != nil {
 		t.Fatal(err)
 	}

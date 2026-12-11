@@ -64,7 +64,7 @@ func TestChecksAndDecisions(t *testing.T) {
 	repo := gitRepo(t)
 	r := New(config.Default(), openStore(t, lh), nil)
 
-	it, err := r.Create(repo, "make b.txt say two")
+	it, err := r.Create(context.Background(), repo, "make b.txt say two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestChecksAndDecisions(t *testing.T) {
 func TestGitLinkTamper(t *testing.T) {
 	lh := t.TempDir()
 	r := New(config.Default(), openStore(t, lh), nil)
-	it, err := r.Create(gitRepo(t), "x")
+	it, err := r.Create(context.Background(), gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestGitLinkTamper(t *testing.T) {
 // is a fail.
 func TestSaveVerdict(t *testing.T) {
 	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
-	it, err := r.Create(gitRepo(t), "x")
+	it, err := r.Create(context.Background(), gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestAcceptNeedsReasonAndUsesBuilderSubject(t *testing.T) {
 	cfg.Repos = map[string]config.Repo{repo: {Links: []string{"deps"}}}
 	write(t, filepath.Join(repo, "deps", "lib.txt"), "dep\n") // untracked, like node_modules
 	r := New(cfg, openStore(t, lh), nil)
-	it, err := r.Create(repo, "a long request that should not become the commit subject at all")
+	it, err := r.Create(context.Background(), repo, "a long request that should not become the commit subject at all")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestDefectiveChecksGoBackToTheirWriter(t *testing.T) {
 	r.malachiHome = t.TempDir()
 	r.provider = fake.New(fake.ToolCalls("The tests do not parse.", fake.Call{ID: "v", Name: "answer", Args: map[string]any{
 		"verdict": "fail", "summary": "chat_test.go has a raw newline in a string", "findings": []any{}, "checksDefective": true}}))
-	it, err := r.Create(gitRepo(t), "x")
+	it, err := r.Create(context.Background(), gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestAgentSettingsApplyLive(t *testing.T) {
 // straight into building.
 func TestRetryAfterFailedSpecRun(t *testing.T) {
 	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
-	it, err := r.Create(gitRepo(t), "x")
+	it, err := r.Create(context.Background(), gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestWrittenSpecIsCheckedNotRewritten(t *testing.T) {
 	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
 	r.malachiHome = t.TempDir()
 	r.provider = fake.New() // any model call fails the test's run
-	it, err := r.Create(gitRepo(t), "x")
+	it, err := r.Create(context.Background(), gitRepo(t), "x")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,7 +192,7 @@ func records(ctx context.Context, b backend, cfg config.Config, home, cmd string
 		if strings.TrimSpace(req) == "" {
 			return errors.New(`usage: legion new -project ID | -repo DIR "request"`)
 		}
-		it, err := b.Create(*pid, *repo, req)
+		it, err := b.Create(ctx, *pid, *repo, req)
 		if err != nil {
 			return err
 		}

@@ -195,7 +195,7 @@ func TestProjectWizard(t *testing.T) {
 	if !strings.Contains(out, `"gate":"just ci"`) || !strings.Contains(out, `"step":2`) || !strings.Contains(out, `id="notes"`) {
 		t.Fatalf("inspect: %s", out)
 	}
-	out = post(t, h, "/projects", `{"repo":"`+repo+`","name":"Widget","gate":"just ci","links":""}`)
+	out = post(t, h, "/projects", `{"repo":"`+repo+`","name":"Widget","gate":"true","links":""}`)
 	if !strings.Contains(out, "/?project=widget") {
 		t.Fatalf("save: %s", out)
 	}
@@ -207,7 +207,7 @@ func TestProjectWizard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mine, err := r.Create(repo, "make a widget")
+	mine, err := r.Create(context.Background(), repo, "make a widget")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestAPI(t *testing.T) {
 	}
 
 	repo := gitRepo(t)
-	code, body := call(http.MethodPost, "/api/projects", "secret", `{"name":"Gadget","repo":"`+repo+`","gate":"make test"}`)
+	code, body := call(http.MethodPost, "/api/projects", "secret", `{"name":"Gadget","repo":"`+repo+`","gate":"true"}`)
 	if code != http.StatusOK || !strings.Contains(body, `"id":"gadget"`) {
 		t.Fatalf("save project: %d %s", code, body)
 	}

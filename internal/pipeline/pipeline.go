@@ -105,8 +105,9 @@ func (r *Runner) Running(id string) bool {
 
 // Create makes a new item for request against repo, which must be a git
 // repository; the item's worktree starts from its HEAD. The item belongs to
-// the repository's project, if it has one.
-func (r *Runner) Create(repo, request string) (*item.Item, error) {
+// the repository's project, if it has one, and only if that project passes
+// its preflight at HEAD: see ready.
+func (r *Runner) Create(ctx context.Context, repo, request string) (*item.Item, error) {
 	top, err := project.Toplevel(repo)
 	if err != nil {
 		return nil, err
@@ -114,6 +115,9 @@ func (r *Runner) Create(repo, request string) (*item.Item, error) {
 	pid := ""
 	if p := project.ForRepo(r.Store, top); p != nil {
 		pid = p.ID
+		if err := r.ready(ctx, p); err != nil {
+			return nil, err
+		}
 	}
 	it, err := item.New(r.Store, pid, top, strings.TrimSpace(request))
 	if err != nil {

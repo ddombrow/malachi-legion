@@ -358,7 +358,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
 		return
 	}
-	it, err := s.Runner.Create(p.Repo, sig.Request)
+	it, err := s.Runner.Create(r.Context(), p.Repo, sig.Request)
 	if err != nil {
 		_ = sse.MarshalAndPatchSignals(map[string]any{"error": err.Error()})
 		return

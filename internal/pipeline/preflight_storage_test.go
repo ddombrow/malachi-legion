@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/ddombrow/malachi/sandbox"
 
 	"github.com/ddombrow/malachi-legion/internal/config"
+	"github.com/ddombrow/malachi-legion/internal/item"
 	"github.com/ddombrow/malachi-legion/internal/project"
 )
 
@@ -126,5 +128,78 @@ func assertPreflightWorktreeGone(t *testing.T, repo, home string) {
 	}
 	if ents, err := os.ReadDir(filepath.Join(home, "preflight")); err == nil && len(ents) > 0 {
 		t.Fatalf("preflight directory not cleaned: %v", ents)
+	}
+}
+
+func TestCreateRefusedWhenPreflightFails(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	lh := homeTemp(t)
+	r := New(config.Default(), openStore(t, lh), nil)
+	repo := goRepo(t)
+	p := &project.Project{Name: "Red", Repo: repo, Gate: "exit 3"}
+	if err := project.Save(r.Store, p); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.Create(context.Background(), repo, "do something")
+	if !errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), `"exit 3" exited 3`) {
+		t.Fatalf("create on a failing project: %v", err)
+	}
+	if ids, err := item.List(r.Store); err != nil || len(ids) != 0 {
+		t.Fatalf("items after a refused create: %v %v", ids, err)
+	}
+	loaded, err := project.Load(r.Store, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Preflight == nil || loaded.Preflight.Passed {
+		t.Fatalf("the refusing preflight was not recorded: %+v", loaded.Preflight)
+	}
+	assertPreflightWorktreeGone(t, repo, lh)
+}
+
+func TestCreateRunsPreflightThenStarts(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	lh := homeTemp(t)
+	r := New(config.Default(), openStore(t, lh), nil)
+	repo := goRepo(t)
+	p := &project.Project{Name: "Green", Repo: repo, Gate: "true"}
+	if err := project.Save(r.Store, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Create(context.Background(), repo, "do something"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := git(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := project.Load(r.Store, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Preflight == nil || !loaded.Preflight.Passed || loaded.Preflight.Commit != strings.TrimSpace(head) {
+		t.Fatalf("preflight before create = %+v, HEAD %s", loaded.Preflight, head)
+	}
+}
+
+// A passing result for HEAD stands: the gate here would fail if it ran.
+func TestCreateReusesPassingPreflightAtHead(t *testing.T) {
+	r := New(config.Default(), openStore(t, homeTemp(t)), nil)
+	repo := goRepo(t)
+	head, err := git(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &project.Project{Name: "Checked", Repo: repo, Gate: "exit 1",
+		Preflight: &project.Preflight{Commit: strings.TrimSpace(head), Passed: true}}
+	if err := project.Save(r.Store, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Create(context.Background(), repo, "do something"); err != nil {
+		t.Fatal(err)
 	}
 }
