@@ -102,7 +102,8 @@
   </label>
   <details class="role" {{if ne .Card.Role $d.Role}}open{{end}}>
     <summary>Role prompt{{if ne .Card.Role $d.Role}} <span class="badge">customised</span>{{end}}</summary>
-    <textarea data-bind:role rows="16" class="mono"></textarea>
+    <textarea data-bind:role rows="16" class="mono md"></textarea>
+    <div id="role-editor" class="md-editor" data-ignore data-ignore-morph></div>
     <small>Opens the agent's system prompt; malachi adds its tools and guidelines after it.</small>
   </details>
   {{else if eq .Card.Kind "classifier"}}
@@ -112,7 +113,8 @@
   <section class="try">
     <h2 class="section">Try it</h2>
     <p class="hint">Asks the questions above, as they are on this page, about a sample work order. One real call to the model: a fraction of a cent.</p>
-    <textarea data-bind:sample rows="3" placeholder="Add a dark mode toggle to the settings page"></textarea>
+    <textarea class="md" data-bind:sample rows="3" placeholder="Add a dark mode toggle to the settings page"></textarea>
+    <div id="sample-editor" class="md-editor" data-ignore data-ignore-morph></div>
     <div class="actions"><button data-on:click="$error = ''; @post('{{$base}}/classifier/try')" data-attr:disabled="!$sample.trim()" data-indicator:trying>
       <span data-show="!$trying">Ask</span><span data-show="$trying" style="display:none">Asking…</span></button></div>
     <div id="try-result"></div>
@@ -141,7 +143,8 @@
       </select>
       <button class="danger small" data-on:click="@post('{{$base}}/classifier/questions?op=remove&i={{.I}}')" title="Remove this question">Remove</button>
     </div>
-    <label>Instructions <textarea data-bind:q{{.I}}_instructions rows="2" placeholder="What should the model judge?"></textarea></label>
+    {{/* not a label: it would send clicks to the hidden textarea */}}<div class="field">Instructions <textarea class="md" data-bind:q{{.I}}_instructions rows="2" placeholder="What should the model judge?"></textarea>
+      <div id="q{{.I}}-instructions-editor" class="md-editor" data-ignore data-ignore-morph></div></div>
     <label data-show="$q{{.I}}_type == 'choice'">Options <small>one per line, as name: what it means</small>
       <textarea data-bind:q{{.I}}_options rows="4" class="mono" placeholder="feature: new behaviour"></textarea></label>
     <label data-show="$q{{.I}}_type == 'score'" style="display:none">Levels <small>one per line, lowest first</small>

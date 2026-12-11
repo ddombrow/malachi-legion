@@ -123,7 +123,7 @@ tr.current td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 select { width: 100%; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin-top: 2px; }
 
 .wizard { max-width: 640px; margin: 32px auto; padding: 24px 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
-.wizard label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+.wizard label, .wizard .field { display: block; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
 .wizard small { display: block; margin-top: 3px; }
 .wizard .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .wizard .sub { color: var(--muted); margin: 0 0 18px; }
@@ -203,6 +203,10 @@ select { width: 100%; font: inherit; color: inherit; background: var(--panel); b
 .workorder .in { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .workorder .in .mono { margin-left: 6px; font-size: 12px; }
 .workorder textarea { min-height: 90px; }
+/* Markdown boxes (editor.js): the textarea shows until its editor is up. */
+textarea.md:has(+ .md-editor.md-ready) { display: none; }
+.md-editor.md-ready { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-top: 2px; text-align: left; }
+.md-editor.md-ready:focus-within { border-color: var(--accent); }
 .workorder .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
 .workorder .hint { color: var(--muted); font-size: 12px; }
 .kind { font-size: 11px; font-weight: 400; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
@@ -213,7 +217,7 @@ h1 .kind { vertical-align: middle; }
 h2.section { margin: 18px 0 4px; }
 .qlist { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 14px; }
 .question { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 2px; margin: 0; }
-.question label { margin-bottom: 8px; }
+.question label, .question .field { margin-bottom: 8px; }
 .question small { display: inline; margin-left: 6px; }
 .qhead { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .qhead .qname { flex: 0 0 150px; }

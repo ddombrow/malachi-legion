@@ -20,8 +20,9 @@
     {{with .Project}}{{template "preflight" $.Pre}}<section class="workorder">
       <h2>New work order</h2>
       <p class="in">for <b>{{.Name}}</b> <span class="mono">{{.Repo}}</span></p>
-      <textarea data-bind:request rows="4" placeholder="What should be built?"
+      <textarea class="md" md-submit=".workorder button.primary" data-bind:request rows="4" placeholder="What should be built? Markdown works."
         data-on:keydown="(evt.ctrlKey || evt.metaKey) && evt.key == 'Enter' && $request.trim() && @post('/items')"></textarea>
+      <div id="request-editor" class="md-editor" data-ignore data-ignore-morph></div>
       <div class="actions">
         <span class="hint">It stops for you twice: after the spec, and after the work is verified. Ctrl+Enter starts it.</span>
         <button class="primary" data-on:click="@post('/items')" data-attr:disabled="!$request.trim()" data-indicator:creating>
@@ -41,7 +42,9 @@
 <link rel="stylesheet" href="/static/app.css">
 <script type="module" src="/static/datastar.js"></script>
 <script src="/static/notify.js" defer></script>
-<script src="/static/timer.js" defer></script>{{end}}
+<script src="/static/timer.js" defer></script>
+<script src="/static/overtype.min.js" defer></script>
+<script src="/static/editor.js" defer></script>{{end}}
 
 {{define "icon"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><g fill="var(--panel)"><rect x="4.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="10" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="15.5" y="4.5" width="4" height="4" rx="1" opacity=".5"/><rect x="4.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="10" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="15.5" y="10" width="4" height="4" rx="1" opacity=".75"/><rect x="4.5" y="15.5" width="4" height="4" rx="1"/><rect x="10" y="15.5" width="4" height="4" rx="1"/><rect x="15.5" y="15.5" width="4" height="4" rx="1"/></g></svg>{{end}}
 
@@ -157,7 +160,8 @@
     {{if $it.Error}}
       <h2>{{template "step-name" $it.State}} failed{{if $it.Round}} in round {{$it.Round}}{{end}}</h2>
       <pre class="err">{{$it.Error}}</pre>
-      <textarea data-bind:reason rows="2" placeholder="Optional note for the agent on retry"></textarea>
+      <textarea class="md" data-bind:reason rows="2" placeholder="Optional note for the agent on retry"></textarea>
+      <div id="retry-reason-editor" class="md-editor" data-ignore data-ignore-morph></div>
       <div class="actions">
         <button data-on:click="@post('/items/{{$it.ID}}/decide/revise')">Retry</button>
         <button class="danger" data-on:click="@post('/items/{{$it.ID}}/decide/reject')">Abandon</button>
@@ -169,7 +173,8 @@
       {{if and (eq (printf "%s" $it.State) "result_review") (not .Ready)}}<div class="problem"><b>This has not passed:</b> {{range $i, $p := .Problems}}{{if $i}}; {{end}}{{$p}}{{end}}. Accepting anyway needs a reason, which goes into the commit message.</div>{{end}}
       {{if and (eq (printf "%s" $it.State) "result_review") .Review .Review.Questions}}<div class="questions"><b>The final reviewer asks you:</b><ul>{{range .Review.Questions}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
       <p class="hint">{{if eq (printf "%s" $it.State) "spec_review"}}Approving starts the builder against these checks; a note with it goes to the builder. Revise sends your note to the spec agent, then the check writer.{{else}}Accepting commits the worktree to <code>{{$it.Branch}}</code>; merging is up to you. Revise sends your note to the builder for another round.{{if not .Review}} Final review sends your note, as your reasoning, to the final reviewer, and brings its verdict back here.{{end}}{{end}}</p>
-      <textarea data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
+      <textarea class="md" data-bind:reason rows="3" placeholder="Why? (needed to revise; kept with the decision either way)"></textarea>
+      <div id="reason-editor" class="md-editor" data-ignore data-ignore-morph></div>
       <div class="actions">
         {{if or (eq (printf "%s" $it.State) "spec_review") .Ready}}<button class="primary" data-on:click="@post('/items/{{$it.ID}}/decide/approve')">{{if eq (printf "%s" $it.State) "spec_review"}}Approve spec{{else}}Accept{{end}}</button>
         {{else}}<button class="warnbtn" data-on:click="@post('/items/{{$it.ID}}/decide/approve')" data-attr:disabled="!$reason.trim()" title="Give a reason first">Accept anyway</button>{{end}}
